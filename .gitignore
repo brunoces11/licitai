@@ -1,2 +1,11 @@
 /CONTEXTO_EMAIL_ERIK.txt
 /PERFIL_INGROUPE.txt
+
+# Dados de execucao e backups locais do PNCP.
+/pncp*.sqlite3
+/pncp*.sqlite3-wal
+/pncp*.sqlite3-shm
+/pncp*.sqlite3.lock
+/coletor_pncp*.log
+/coletor_pncp*.log.*
+/backups/
