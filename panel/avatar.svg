@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-label="Avatar ilustrativo">
+  <rect width="80" height="80" rx="18" fill="#d6dfd7"/>
+  <path d="M12 80c2-19 12-28 28-28s26 9 28 28" fill="#3c5260"/>
+  <path d="M30 49h20v14c-6 6-14 6-20 0z" fill="#bd947b"/>
+  <ellipse cx="40" cy="32" rx="17" ry="22" fill="#d1ad92"/>
+  <path d="M23 32c-5-18 3-25 16-25 15 0 22 10 18 25l-5-14c-10 7-20 1-20 1z" fill="#35433e"/>
+  <path d="M33 39c4 3 10 3 14 0" fill="none" stroke="#805f50" stroke-width="2" stroke-linecap="round"/>
+</svg>

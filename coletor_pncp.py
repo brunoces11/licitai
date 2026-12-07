@@ -25,6 +25,23 @@ BRAZIL = dt.timezone(dt.timedelta(hours=-3))
 LOG = logging.getLogger('pncp')
 
 
+class CollectorStopped(Exception):
+    """Interrupção solicitada pelo servidor, preservando o progresso salvo."""
+
+
+def wait_or_stop(seconds, stop_event=None):
+    if stop_event is not None:
+        if stop_event.wait(max(0, seconds)):
+            raise CollectorStopped
+    else:
+        time.sleep(max(0, seconds))
+
+
+def report_status(callback, state, message, **details):
+    if callback:
+        callback(state=state, message=message, **details)
+
+
 def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
@@ -95,18 +112,28 @@ def retry_after(value):
 
 
 class Client:
-    def __init__(self, db):
+    def __init__(self, db, stop_event=None, on_status=None):
         self.db = db
         self.delay = float(setting(db, 'intervalo', '0.5'))
+        self.stop_event = stop_event
+        self.on_status = on_status
 
-    def get(self, path, params=None):
+    def get(self, path, params=None, context=None):
         url = BASE + path + (('?' + urllib.parse.urlencode(params)) if params else '')
+        context = context or {}
+        operation_message = context.get('message', 'Consultando o PNCP.')
+        context = {key: value for key, value in context.items() if key != 'message'}
         while True:
+            if self.stop_event and self.stop_event.is_set():
+                raise CollectorStopped
             wait = float(setting(self.db, 'proxima_requisicao', '0')) - time.time()
             if wait > 0:
-                time.sleep(min(wait, 60))
+                report_status(self.on_status, 'aguardando', 'Respeitando o intervalo da API.',
+                              retry_in_seconds=round(wait), **context)
+                wait_or_stop(min(wait, 60), self.stop_event)
                 continue
             try:
+                report_status(self.on_status, 'coletando', operation_message, **context)
                 request = urllib.request.Request(url, headers={'Accept': 'application/json', 'User-Agent': 'ColetorPNCP/1.0'})
                 with urllib.request.urlopen(request, timeout=60) as response:
                     status = response.status
@@ -115,6 +142,9 @@ class Client:
                 with self.db:
                     set_setting(self.db, 'intervalo', self.delay)
                     set_setting(self.db, 'proxima_requisicao', time.time() + self.delay)
+                report_status(self.on_status, 'coletando', 'Resposta recebida do PNCP.',
+                              last_success=utc_now(), last_error=None,
+                              retry_in_seconds=None, **context)
                 return result
             except urllib.error.HTTPError as error:
                 server_wait = retry_after(error.headers.get('Retry-After'))
@@ -125,22 +155,32 @@ class Client:
                     # Erros de configuração precisam de atenção; não avançar nem pressionar o servidor.
                     wait = max(900, server_wait)
                 LOG.warning('HTTP %s em %s; nova tentativa em %.0f s', error.code, path, wait)
+                report_status(self.on_status, 'erro', f'HTTP {error.code}; nova tentativa programada.',
+                              last_error=f'HTTP {error.code}', retry_in_seconds=round(wait), **context)
             except (OSError, ValueError, json.JSONDecodeError) as error:
                 self.delay = min(300, self.delay + 5)
                 wait = self.delay
                 LOG.warning('Falha de rede ou resposta inválida em %s: %s; tentativa em %.0f s', path, error, wait)
+                report_status(self.on_status, 'erro', 'Falha de rede ou resposta inválida; tentando novamente.',
+                              last_error=str(error), retry_in_seconds=round(wait), **context)
             with self.db:
                 set_setting(self.db, 'intervalo', self.delay)
                 set_setting(self.db, 'proxima_requisicao', time.time() + wait)
+            wait_or_stop(wait, self.stop_event)
 
 
-def get_modalities(client):
+def get_modalities(client, stop_event=None, on_status=None):
     while True:
-        data = client.get('/api/pncp/v1/modalidades')
+        if stop_event and stop_event.is_set():
+            raise CollectorStopped
+        report_status(on_status, 'coletando', 'Obtendo modalidades disponíveis.')
+        data = client.get('/api/pncp/v1/modalidades', context={'message': 'Obtendo modalidades disponíveis.'})
         if isinstance(data, list) and data and all(isinstance(x, dict) and isinstance(x.get('id'), int) for x in data):
             return sorted({x['id'] for x in data})
         LOG.error('Lista de modalidades inválida; tentando novamente em 60 s')
-        time.sleep(60)
+        report_status(on_status, 'erro', 'Lista de modalidades inválida; nova tentativa em 60 segundos.',
+                      last_error='Resposta de modalidades inválida', retry_in_seconds=60)
+        wait_or_stop(60, stop_event)
 
 
 def start_round(db, day, modality):
@@ -195,7 +235,7 @@ def save_page(db, round_id, page, count, pages, records):
     LOG.info('Rodada %s: página %s/%s salva (%s registros; total informado %s)', round_id, page, max(1, pages), len(records), count)
 
 
-def finish_round(db, round_id):
+def finish_round(db, round_id, partial=False):
     row = db.execute('SELECT * FROM rodadas WHERE id=?', (round_id,)).fetchone()
     observed = db.execute('SELECT numero_controle, hash FROM observacoes WHERE rodada=? ORDER BY numero_controle', (round_id,)).fetchall()
     page_count = db.execute('SELECT COUNT(*) FROM paginas WHERE rodada=?', (round_id,)).fetchone()[0]
@@ -203,6 +243,13 @@ def finish_round(db, round_id):
         invalidate(db, round_id, 'contagem ou páginas divergentes')
         return
     digest = hashlib.sha256(canonical([(r['numero_controle'], r['hash']) for r in observed]).encode('utf-8')).hexdigest()
+    if partial:
+        with db:
+            db.execute("UPDATE rodadas SET estado='parcial', digest=?, encerrada_em=? WHERE id=?",
+                       (digest, utc_now(), round_id))
+        LOG.info('Rodada %s parcial concluída: %s registros; será atualizada na próxima varredura',
+                 round_id, len(observed))
+        return
     previous = db.execute("SELECT digest FROM rodadas WHERE dia=? AND modalidade=? AND estado='concluida' AND id<? ORDER BY id DESC LIMIT 1", (row['dia'], row['modalidade'], round_id)).fetchone()
     with db:
         db.execute("UPDATE rodadas SET estado='concluida', digest=?, encerrada_em=? WHERE id=?", (digest, utc_now(), round_id))
@@ -211,34 +258,52 @@ def finish_round(db, round_id):
     LOG.info('Rodada %s concluída: %s registros; %s', round_id, len(observed), 'modalidade confirmada' if previous and previous['digest'] == digest else 'nova verificação necessária')
 
 
-def process_task(db, client, day, modality):
+def process_task(db, client, day, modality, partial=False, stop_event=None, on_status=None):
     while not db.execute('SELECT concluida FROM tarefas WHERE dia=? AND modalidade=?', (day, modality)).fetchone()[0]:
+        if stop_event and stop_event.is_set():
+            raise CollectorStopped
         row = start_round(db, day, modality)
         page = row['proxima_pagina']
         if row['total_paginas'] is not None and page > max(1, row['total_paginas']):
-            finish_round(db, row['id'])
+            finish_round(db, row['id'], partial=partial)
+            if partial:
+                return
             continue
         compact = day.replace('-', '')
-        payload = client.get('/api/consulta/v1/contratacoes/publicacao', dict(dataInicial=compact, dataFinal=compact, codigoModalidadeContratacao=modality, pagina=page, tamanhoPagina=PAGE_SIZE))
+        context = {'day': day, 'modality': modality, 'page': page,
+                   'pages': row['total_paginas']}
+        report_status(on_status, 'coletando', 'Coletando páginas da modalidade.', **context)
+        payload = client.get('/api/consulta/v1/contratacoes/publicacao', dict(dataInicial=compact, dataFinal=compact, codigoModalidadeContratacao=modality, pagina=page, tamanhoPagina=PAGE_SIZE), context=context)
         try:
             count, pages, records = parse_page(payload, page)
             if row['total_registros'] is not None and (count != row['total_registros'] or pages != row['total_paginas']):
                 raise ValueError('totais mudaram durante a paginação')
             save_page(db, row['id'], page, count, pages, records)
+            report_status(on_status, 'coletando', 'Página salva no banco.', day=day,
+                          modality=modality, page=page, pages=pages,
+                          last_success=utc_now(), records_saved=len(records))
         except (ValueError, sqlite3.IntegrityError) as error:
             invalidate(db, row['id'], str(error))
-            time.sleep(5)
+            report_status(on_status, 'erro', 'Resposta inconsistente; a modalidade será reiniciada.',
+                          day=day, modality=modality, page=page, last_error=str(error))
+            wait_or_stop(5, stop_event)
 
 
-def work(db, client, first, last):
+def work(db, client, first, last, include_today=False, stop_event=None, on_status=None):
     day = first
     while day <= last:
-        if day >= dt.datetime.now(BRAZIL).date():
+        if stop_event and stop_event.is_set():
+            raise CollectorStopped
+        today = dt.datetime.now(BRAZIL).date()
+        if day > today or (day == today and not include_today):
             LOG.info('Aguardando o encerramento do dia %s no horário de Brasília', day)
-            time.sleep(1800)
+            report_status(on_status, 'aguardando', f'Aguardando o encerramento do dia {day}.', day=day.isoformat())
+            wait_or_stop(1800, stop_event)
             continue
         text = day.isoformat()
-        modalities = get_modalities(client)
+        partial = include_today and day == today
+        report_status(on_status, 'coletando', 'Preparando a varredura diária.', day=text)
+        modalities = get_modalities(client, stop_event, on_status)
         with db:
             db.executemany('INSERT OR IGNORE INTO tarefas(dia, modalidade) VALUES (?, ?)', [(text, m) for m in modalities])
         # Também retoma modalidades anteriormente cadastradas que deixaram de constar na lista.
@@ -246,8 +311,12 @@ def work(db, client, first, last):
         if tasks:
             LOG.info('Dia %s: %s modalidades pendentes', text, len(tasks))
         for task in tasks:
-            process_task(db, client, text, task['modalidade'])
-        LOG.info('Dia %s concluído para todas as modalidades verificadas', text)
+            if stop_event and stop_event.is_set():
+                raise CollectorStopped
+            process_task(db, client, text, task['modalidade'], partial=partial,
+                         stop_event=stop_event, on_status=on_status)
+        LOG.info('Dia %s %s', text, 'varrido parcialmente; será atualizado na próxima execução' if partial
+                 else 'concluído para todas as modalidades verificadas')
         day += dt.timedelta(days=1)
     return
 
