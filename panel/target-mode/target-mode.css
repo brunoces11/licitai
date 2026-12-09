@@ -30,7 +30,7 @@
   border-radius: 5px;
   box-shadow: 0 10px 28px rgba(2, 6, 23, 0.35);
   box-sizing: border-box;
-  font: 700 11px/1 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font: 700 calc(11px + 1pt)/1 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   letter-spacing: 0;
   max-width: 320px;
   overflow: hidden;
@@ -61,7 +61,7 @@
   bottom: 16px;
   box-shadow: 0 12px 32px rgba(2, 6, 23, 0.28);
   color: #e0f2fe;
-  font: 600 12px/1.2 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  font: 600 calc(12px + 1pt)/1.2 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
   letter-spacing: 0;
   padding: 10px 12px;
   position: fixed;

@@ -138,7 +138,7 @@
     $('#filter-error').textContent = '';
   }
   function dayState(date) {
-    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null, layer: 'all', layerSettings: false, previewRules: {} });
+    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null, layer: 'all', layerSettings: false, previewRules: {}, previewOpenRule: null });
     return state.dayStates.get(date);
   }
   const layers = [
@@ -188,8 +188,30 @@
     return s.previewRules[layer.id]?.[rule[0]] !== false;
   }
   function previewSettings(day, s, selected) {
-    const rules = selected.rules.map((rule) => `<label class="layer-rule"><input type="checkbox" data-preview-rule="${esc(rule[0])}" ${previewRuleEnabled(s, selected, rule) ? 'checked' : ''}><span><strong>${esc(rule[1])}</strong><small>${esc(rule[2])}</small></span></label>`).join('');
-    return `<div class="layer-settings" id="layer-settings-${day.date}"><div class="layer-settings-head"><div><strong>Configurar ${esc(selected.label)}</strong><p>Critérios propostos para avaliação.</p></div><span>SIMULAÇÃO</span></div><div class="layer-rule-grid">${rules}</div><p class="layer-settings-foot">Ajustes apenas visuais nesta sessão. Nada é salvo ou aplicado aos dados.</p></div>`;
+    const input = (rule) => `<input type="checkbox" data-preview-rule="${esc(rule[0])}" ${previewRuleEnabled(s, selected, rule) ? 'checked' : ''}>`;
+    const label = (rule) => `<span><strong>${esc(rule[1])}</strong><small>${esc(rule[2])}</small></span>`;
+    let rules, instruction;
+    if (selected.id === 'base') {
+      instruction = 'Opção 1 · Marque os critérios diretamente na lista.';
+      rules = `<div class="layer-rule-list">${selected.rules.map((rule) => `<label class="layer-rule">${input(rule)}${label(rule)}</label>`).join('')}</div>`;
+    } else if (selected.id === 'advanced') {
+      instruction = 'Opção 2 · Abra cada critério para ajustá-lo.';
+      rules = `<div class="layer-rule-accordion">${selected.rules.map((rule) => `<details data-preview-detail="${esc(rule[0])}" ${s.previewOpenRule === rule[0] ? 'open' : ''}><summary>${esc(rule[1])}<span>${previewRuleEnabled(s, selected, rule) ? 'Ativo' : 'Desativado'}</span></summary><label class="layer-rule">${input(rule)}<span><strong>Usar critério</strong><small>${esc(rule[2])}</small></span></label></details>`).join('')}</div>`;
+    } else if (selected.id === 'relevant') {
+      instruction = 'Opção 3 · Ative ou desative os cartões de critérios.';
+      rules = `<div class="layer-rule-cards">${selected.rules.map((rule) => `<label class="layer-rule layer-rule-card">${input(rule)}${label(rule)}</label>`).join('')}</div>`;
+    } else if (selected.id === 'highlights') {
+      instruction = 'Opção 4 · Revise e altere todos os requisitos em uma tabela.';
+      rules = `<div class="layer-settings-table-wrap"><table class="layer-settings-table"><thead><tr><th>Requisito</th><th>Aplicação proposta</th><th>Usar</th></tr></thead><tbody>${selected.rules.map((rule) => `<tr><th scope="row">${esc(rule[1])}</th><td>${esc(rule[2])}</td><td><label><span class="sr-only">Usar ${esc(rule[1])}</span>${input(rule)}</label></td></tr>`).join('')}</tbody></table></div>`;
+    } else {
+      instruction = 'Opção 5 · Escolha o conteúdo que aparecerá no resumo.';
+      rules = `<div class="layer-rule-options">${selected.rules.map((rule) => `<label class="layer-rule layer-rule-option">${label(rule)}${input(rule)}</label>`).join('')}</div>`;
+    }
+    return `<div class="layer-settings" id="layer-settings-${day.date}"><div class="layer-settings-head"><div><strong>Configurar ${esc(selected.label)}</strong><p>${instruction}</p></div><span>SIMULAÇÃO</span></div>${rules}<p class="layer-settings-foot">Ajustes apenas visuais nesta sessão. Não alteram os exemplos e não são salvos nem aplicados aos dados.</p></div>`;
+  }
+  function previewLegend(s, selected) {
+    const rows = selected.rules.map((rule) => `<tr><th scope="row">${esc(rule[1])}</th><td>${esc(rule[2])}</td><td>${previewRuleEnabled(s, selected, rule) ? 'Ativo' : 'Desativado'}</td></tr>`).join('');
+    return `<div class="layer-criteria"><div class="layer-criteria-heading"><strong>Como esta camada funciona</strong><span>Critérios propostos</span></div><div class="layer-legend-wrap"><table class="layer-legend"><thead><tr><th>Critério</th><th>Aplicação proposta</th><th>Na prévia</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
   }
   function previewResults(selected) {
     if (selected.id === 'curation') return `<div class="curation-card"><div class="curation-heading"><div><span class="curation-eyebrow">RESUMO EXECUTIVO · EXEMPLO FICTÍCIO</span><h5>Uma oportunidade para analisar</h5></div><span class="preview-badge">Destaque ilustrativo</span></div><p>Uma contratação de identificação biométrica apresenta relação direta com o perfil. Verifique o escopo e a capacidade de atendimento antes de avançar.</p><div class="curation-details"><div><span>POR QUE IMPORTA</span><strong>Identificação biométrica</strong></div><div><span>EVIDÊNCIA FICTÍCIA</span><strong>Objeto: implantação de plataforma biométrica</strong></div><div><span>PRÓXIMO PASSO</span><strong>Conferir documentos e situação</strong></div></div><p class="curation-foot">Valor ilustrativo: R$ 2,4 mi · Prazo e situação: a confirmar</p></div>`;
@@ -202,12 +224,14 @@
   function layerTabs(day, s, title) {
     const selected = layers.find((layer) => layer.id === s.layer) || layers[0];
     const panelId = `layer-panel-${day.date}`;
-    const tabs = layers.map((layer) => `<button id="layer-tab-${day.date}-${layer.id}" type="button" role="tab" aria-controls="${panelId}" aria-selected="${layer.id === selected.id}" tabindex="${layer.id === selected.id ? 0 : -1}" class="layer-tab ${layer.id === selected.id ? 'active' : ''}" data-layer="${layer.id}">${esc(layer.label)}</button>`).join('');
-    if (selected.id === 'all') return `<div class="all-label layer-area"><div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div></div>`;
+    const tabs = layers.map((layer) => {
+      const count = layer.id === 'all' ? `<span class="layer-count" aria-label="${number.format(day.total)} publicações na seleção atual">${number.format(day.total)}</span>` : layer.examples ? `<span class="layer-count layer-count-example" aria-label="${layer.examples.length} exemplos fictícios">${layer.examples.length} <small>ex.</small></span>` : '';
+      return `<button id="layer-tab-${day.date}-${layer.id}" type="button" role="tab" aria-controls="${panelId}" aria-selected="${layer.id === selected.id}" tabindex="${layer.id === selected.id ? 0 : -1}" class="layer-tab ${layer.id === selected.id ? 'active' : ''}" data-layer="${layer.id}">${esc(layer.label)}${count}</button>`;
+    }).join('');
+    const tabsHtml = `<div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div><p class="layer-count-note">Total da seleção atual · “ex.” indica exemplos fictícios, não resultados reais.</p>`;
+    if (selected.id === 'all') return `<div class="all-label layer-area">${tabsHtml}</div>`;
     const settings = s.layerSettings ? previewSettings(day, s, selected) : '';
-    const activeRules = selected.rules.filter((rule) => previewRuleEnabled(s, selected, rule));
-    const chips = activeRules.length ? activeRules.map((rule) => `<span class="layer-chip">${esc(rule[1])}</span>`).join('') : '<span class="layer-no-rules">Nenhum critério selecionado na prévia.</span>';
-    return `<div class="all-label layer-area"><div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div><section id="${panelId}" class="layer-preview" role="tabpanel" aria-labelledby="layer-tab-${day.date}-${selected.id}"><div class="layer-preview-head"><div><span class="layer-preview-kicker">PROPOSTA · DADOS FICTÍCIOS</span><h4>${esc(selected.label)}</h4><p>${esc(selected.description)}</p></div><button type="button" class="layer-settings-button" data-layer-settings aria-label="Configurar ${esc(selected.label)}" aria-expanded="${s.layerSettings}" ${s.layerSettings ? `aria-controls="layer-settings-${day.date}"` : ''} title="Configurar ${esc(selected.label)}">⚙</button></div><div class="layer-criteria"><span class="layer-criteria-label">CRITÉRIOS PROPOSTOS</span><div class="layer-chips">${chips}</div></div>${settings}<p class="layer-preview-note">Prévia ilustrativa: os critérios e exemplos não são aplicados às publicações reais${selected.id === 'curation' ? ' e nenhuma análise de IA foi executada' : ''}.</p>${previewResults(selected)}</section></div>`;
+    return `<div class="all-label layer-area">${tabsHtml}<section id="${panelId}" class="layer-preview" role="tabpanel" aria-labelledby="layer-tab-${day.date}-${selected.id}"><div class="layer-preview-head"><div><span class="layer-preview-kicker">PROPOSTA · DADOS FICTÍCIOS</span><h4>${esc(selected.label)}</h4><p>${esc(selected.description)}</p></div><button type="button" class="layer-settings-button" data-layer-settings aria-label="Configurar ${esc(selected.label)}" aria-expanded="${s.layerSettings}" ${s.layerSettings ? `aria-controls="layer-settings-${day.date}"` : ''} title="Configurar ${esc(selected.label)}">⚙</button></div>${previewLegend(s, selected)}${settings}<p class="layer-preview-note">Prévia ilustrativa: os critérios e exemplos não são aplicados às publicações reais${selected.id === 'curation' ? ' e nenhuma análise de IA foi executada' : ''}.</p>${previewResults(selected)}</section></div>`;
   }
   function row(item) {
     const title = item.title.length > 190 ? item.title.slice(0, 187) + '…' : item.title;
@@ -391,7 +415,7 @@
     const card = button.closest('[data-day]'); if (!card) return;
     const day = state.days.find((d) => d.date === card.dataset.day); if (!day) return;
     const s = dayState(day.date); let focus;
-    if (button.dataset.layer) { s.layer = button.dataset.layer; s.layerSettings = false; return replaceDay(day, `[data-layer="${s.layer}"]`); }
+    if (button.dataset.layer) { s.layer = button.dataset.layer; s.layerSettings = false; s.previewOpenRule = null; return replaceDay(day, `[data-layer="${s.layer}"]`); }
     if (button.hasAttribute('data-layer-settings')) { s.layerSettings = !s.layerSettings; return replaceDay(day, '[data-layer-settings]'); }
     if (button.hasAttribute('data-expand')) { s.expanded = !s.expanded; s.page = 0; focus = '[data-expand]'; }
     else if (button.dataset.page) { const pages = Math.ceil(day.total / (s.expanded ? 100 : 20)); s.page = Math.max(0, Math.min(pages - 1, s.page + (button.dataset.page === 'next' ? 1 : -1))); focus = `[data-page="${button.dataset.page}"]:not(:disabled)`; }
@@ -416,6 +440,7 @@
     const s = dayState(day.date);
     s.previewRules[s.layer] ||= {};
     s.previewRules[s.layer][input.dataset.previewRule] = input.checked;
+    s.previewOpenRule = input.closest('details')?.dataset.previewDetail || null;
     replaceDay(day, `[data-preview-rule="${input.dataset.previewRule}"]`);
   });
   $('#dialog-close').addEventListener('click', () => $('#details').close());
