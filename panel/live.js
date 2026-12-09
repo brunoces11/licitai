@@ -138,24 +138,76 @@
     $('#filter-error').textContent = '';
   }
   function dayState(date) {
-    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null, layer: 'all', layerSettings: false });
+    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null, layer: 'all', layerSettings: false, previewRules: {} });
     return state.dayStates.get(date);
   }
   const layers = [
     { id: 'all', label: 'Todas as publicações' },
-    { id: 'base', label: 'Filtro base', description: 'Primeira seleção de publicações relacionadas ao perfil.' },
-    { id: 'advanced', label: 'Filtro avançado', description: 'Refinamento dos resultados da primeira seleção.' },
-    { id: 'relevant', label: 'Relevantes', description: 'Publicações com potencial de aderência relevante.' },
-    { id: 'highlights', label: 'Destaques', description: 'Publicações selecionadas para atenção prioritária.' },
-    { id: 'curation', label: 'Curadoria da IA', description: 'Resumo dos destaques, quando houver itens para analisar.' }
+    { id: 'base', label: 'Filtro base', description: 'Uma seleção ampla para encontrar possíveis conexões com o perfil.', rules: [
+      ['profile', 'Áreas do perfil', 'Buscar sinais nas 30 áreas de interesse.'],
+      ['scope', 'Objeto e itens', 'Considerar objeto, informações complementares e itens disponíveis.'],
+      ['unrelated', 'Fora do escopo', 'Afastar objetos claramente sem relação, sem descarte por palavra isolada.'],
+      ['uncertain', 'Dados insuficientes', 'Manter registros genéricos ou incompletos como pendentes.']
+    ], examples: ['identity', 'certificates', 'integration', 'pending'] },
+    { id: 'advanced', label: 'Filtro avançado', description: 'Contexto e materialidade para refinar os candidatos.', rules: [
+      ['delivery', 'Entrega contratada', 'Diferenciar solução contratada de exigência feita ao fornecedor.'],
+      ['context', 'Contexto funcional', 'Exigir vínculo com o perfil para termos genéricos como segurança ou API.'],
+      ['exclusions', 'Exclusões do perfil', 'Sinalizar ponto facial, catraca simples e hardware genérico isolados; considerar exceções documentadas.'],
+      ['value', 'Valor de referência', 'Priorizar a partir de R$ 50 mil, sem descarte automático abaixo desse valor.'],
+      ['exceptions', 'Exceções e lacunas', 'Preservar valor ausente, temas prioritários e projetos menores estratégicos.'],
+      ['parts', 'Itens e lotes', 'Considerar uma parcela pertinente de uma contratação ampla.']
+    ], examples: ['identity', 'certificates', 'integration'] },
+    { id: 'relevant', label: 'Relevantes', description: 'Candidatos com correspondência consistente para análise.', rules: [
+      ['fit', 'Correspondência ao perfil', 'Identificar a área aplicável e a função relacionada à entrega.'],
+      ['evidence', 'Evidência disponível', 'Relacionar a seleção ao objeto, item ou trecho disponível.'],
+      ['weight', 'Prioridade da área', 'Exibir o peso da categoria separadamente da aderência.'],
+      ['pending', 'Ressalvas visíveis', 'Apontar documentação ausente e capacidade de atendimento a confirmar.'],
+      ['phase', 'Fase do processo', 'Distinguir oportunidade, planejamento e inteligência contratual.']
+    ], examples: ['identity', 'certificates'] },
+    { id: 'highlights', label: 'Destaques', description: 'Seleção prioritária com aderência sustentada por evidência.', rules: [
+      ['direct', 'Entrega central aderente', 'A contratação ou lote deve corresponder diretamente a uma área do perfil.'],
+      ['documented', 'Evidência documental', 'Exigir trecho que sustente a entrega selecionada.'],
+      ['noConflict', 'Exclusões verificadas', 'Não destacar quando houver conflito de escopo sem esclarecimento.'],
+      ['freshness', 'Situação e prazo', 'Exibir fase e prazo conhecidos; verificar a fonte antes de indicar oportunidade aberta.'],
+      ['qualification', 'Capacidade a confirmar', 'Separar aderência temática de habilitação e capacidade comercial.']
+    ], examples: ['identity'] },
+    { id: 'curation', label: 'Curadoria da IA', description: 'Um resumo para decidir o que analisar primeiro.', rules: [
+      ['highlights', 'Somente destaques', 'Gerar resumo quando houver destaques disponíveis.'],
+      ['sources', 'Evidências e fontes', 'Apresentar o motivo da seleção e a referência documental.'],
+      ['missing', 'Lacunas e próximos passos', 'Informar dados não localizados e o que precisa ser confirmado.'],
+      ['stage', 'Fase e prazo', 'Distinguir situação do processo e prazo informado.']
+    ] }
   ];
+  const previewExamples = {
+    identity: { title: 'Plataforma de identificação biométrica', category: 'Identidade biométrica · exemplo fictício', detail: 'Objeto: implantação de solução de identificação e captura biométrica.', status: 'Aderência direta', value: 'Valor ilustrativo: R$ 2,4 mi', note: 'Trecho fictício: “implantação de plataforma de identificação biométrica”.' },
+    certificates: { title: 'Gestão do ciclo de certificados digitais', category: 'CLM · exemplo fictício', detail: 'Objeto: emissão, renovação e revogação de certificados corporativos.', status: 'Escopo a confirmar', value: 'Valor não localizado', note: 'Confirmar os requisitos e a parcela contratada nos anexos.' },
+    integration: { title: 'Integração de cadastros de identificação', category: 'Interoperabilidade · exemplo fictício', detail: 'Objeto: integração de bases utilizadas na identificação de pessoas.', status: 'Análise pendente', value: 'Valor ilustrativo: R$ 420 mil', note: 'Verificar a finalidade e os limites do lote pertinente.' },
+    pending: { title: 'Modernização de sistemas institucionais', category: 'Área a definir · exemplo fictício', detail: 'Descrição genérica; os itens podem esclarecer o escopo.', status: 'Informação insuficiente', value: 'Valor não localizado', note: 'Consultar os documentos antes de concluir.' }
+  };
+  function previewRuleEnabled(s, layer, rule) {
+    return s.previewRules[layer.id]?.[rule[0]] !== false;
+  }
+  function previewSettings(day, s, selected) {
+    const rules = selected.rules.map((rule) => `<label class="layer-rule"><input type="checkbox" data-preview-rule="${esc(rule[0])}" ${previewRuleEnabled(s, selected, rule) ? 'checked' : ''}><span><strong>${esc(rule[1])}</strong><small>${esc(rule[2])}</small></span></label>`).join('');
+    return `<div class="layer-settings" id="layer-settings-${day.date}"><div class="layer-settings-head"><div><strong>Configurar ${esc(selected.label)}</strong><p>Critérios propostos para avaliação.</p></div><span>SIMULAÇÃO</span></div><div class="layer-rule-grid">${rules}</div><p class="layer-settings-foot">Ajustes apenas visuais nesta sessão. Nada é salvo ou aplicado aos dados.</p></div>`;
+  }
+  function previewResults(selected) {
+    if (selected.id === 'curation') return `<div class="curation-card"><div class="curation-heading"><div><span class="curation-eyebrow">RESUMO EXECUTIVO · EXEMPLO FICTÍCIO</span><h5>Uma oportunidade para analisar</h5></div><span class="preview-badge">Destaque ilustrativo</span></div><p>Uma contratação de identificação biométrica apresenta relação direta com o perfil. Verifique o escopo e a capacidade de atendimento antes de avançar.</p><div class="curation-details"><div><span>POR QUE IMPORTA</span><strong>Identificação biométrica</strong></div><div><span>EVIDÊNCIA FICTÍCIA</span><strong>Objeto: implantação de plataforma biométrica</strong></div><div><span>PRÓXIMO PASSO</span><strong>Conferir documentos e situação</strong></div></div><p class="curation-foot">Valor ilustrativo: R$ 2,4 mi · Prazo e situação: a confirmar</p></div>`;
+    const examples = selected.examples.map((key) => {
+      const item = previewExamples[key];
+      return `<article class="preview-result"><div class="preview-result-main"><span class="preview-result-category">${esc(item.category)}</span><h5>${esc(item.title)}</h5><p>${esc(item.detail)}</p><small>${esc(item.note)}</small></div><div class="preview-result-meta"><span class="preview-badge">${esc(item.status)}</span><span>${esc(item.value)}</span></div></article>`;
+    }).join('');
+    return `<div class="preview-results-heading"><strong>Publicações selecionadas</strong><span>${selected.examples.length} exemplos fictícios</span></div><div class="preview-results">${examples}</div>`;
+  }
   function layerTabs(day, s, title) {
     const selected = layers.find((layer) => layer.id === s.layer) || layers[0];
     const panelId = `layer-panel-${day.date}`;
     const tabs = layers.map((layer) => `<button id="layer-tab-${day.date}-${layer.id}" type="button" role="tab" aria-controls="${panelId}" aria-selected="${layer.id === selected.id}" tabindex="${layer.id === selected.id ? 0 : -1}" class="layer-tab ${layer.id === selected.id ? 'active' : ''}" data-layer="${layer.id}">${esc(layer.label)}</button>`).join('');
     if (selected.id === 'all') return `<div class="all-label layer-area"><div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div></div>`;
-    const settings = s.layerSettings ? `<div class="layer-settings" id="layer-settings-${day.date}"><strong>Parâmetros desta camada</strong><p>Os critérios serão definidos e aprovados em uma próxima etapa.</p><span>Configuração ilustrativa · nenhuma regra aplicada</span></div>` : '';
-    return `<div class="all-label layer-area"><div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div><section id="${panelId}" class="layer-preview" role="tabpanel" aria-labelledby="layer-tab-${day.date}-${selected.id}"><div class="layer-preview-head"><div><span class="layer-preview-kicker">PRÉVIA VISUAL</span><h4>${esc(selected.label)}</h4><p>${esc(selected.description)}</p></div><button type="button" class="layer-settings-button" data-layer-settings aria-label="Configurar ${esc(selected.label)}" aria-expanded="${s.layerSettings}" aria-controls="layer-settings-${day.date}" title="Configurar ${esc(selected.label)}">⚙</button></div><p class="layer-preview-note">${selected.id === 'curation' ? 'A curadoria ainda não está disponível. Nenhuma análise de IA foi executada.' : 'Os filtros ainda não estão implementados. Nenhum resultado foi classificado nesta visualização.'}</p>${settings}</section></div>`;
+    const settings = s.layerSettings ? previewSettings(day, s, selected) : '';
+    const activeRules = selected.rules.filter((rule) => previewRuleEnabled(s, selected, rule));
+    const chips = activeRules.length ? activeRules.map((rule) => `<span class="layer-chip">${esc(rule[1])}</span>`).join('') : '<span class="layer-no-rules">Nenhum critério selecionado na prévia.</span>';
+    return `<div class="all-label layer-area"><div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div><section id="${panelId}" class="layer-preview" role="tabpanel" aria-labelledby="layer-tab-${day.date}-${selected.id}"><div class="layer-preview-head"><div><span class="layer-preview-kicker">PROPOSTA · DADOS FICTÍCIOS</span><h4>${esc(selected.label)}</h4><p>${esc(selected.description)}</p></div><button type="button" class="layer-settings-button" data-layer-settings aria-label="Configurar ${esc(selected.label)}" aria-expanded="${s.layerSettings}" ${s.layerSettings ? `aria-controls="layer-settings-${day.date}"` : ''} title="Configurar ${esc(selected.label)}">⚙</button></div><div class="layer-criteria"><span class="layer-criteria-label">CRITÉRIOS PROPOSTOS</span><div class="layer-chips">${chips}</div></div>${settings}<p class="layer-preview-note">Prévia ilustrativa: os critérios e exemplos não são aplicados às publicações reais${selected.id === 'curation' ? ' e nenhuma análise de IA foi executada' : ''}.</p>${previewResults(selected)}</section></div>`;
   }
   function row(item) {
     const title = item.title.length > 190 ? item.title.slice(0, 187) + '…' : item.title;
@@ -354,6 +406,17 @@
     const index = tabs.indexOf(tab);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
     tabs[next].click();
+  });
+  $('#feed').addEventListener('change', (event) => {
+    const input = event.target.closest('[data-preview-rule]');
+    if (!input) return;
+    const card = input.closest('[data-day]');
+    const day = state.days.find((entry) => entry.date === card?.dataset.day);
+    if (!day) return;
+    const s = dayState(day.date);
+    s.previewRules[s.layer] ||= {};
+    s.previewRules[s.layer][input.dataset.previewRule] = input.checked;
+    replaceDay(day, `[data-preview-rule="${input.dataset.previewRule}"]`);
   });
   $('#dialog-close').addEventListener('click', () => $('#details').close());
   $('#details').addEventListener('close', () => { state.detailRequest++; if (state.opener?.isConnected) state.opener.focus(); });
