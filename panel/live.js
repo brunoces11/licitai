@@ -138,8 +138,24 @@
     $('#filter-error').textContent = '';
   }
   function dayState(date) {
-    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null });
+    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null, layer: 'all', layerSettings: false });
     return state.dayStates.get(date);
+  }
+  const layers = [
+    { id: 'all', label: 'Todas as publicações' },
+    { id: 'base', label: 'Filtro base', description: 'Primeira seleção de publicações relacionadas ao perfil.' },
+    { id: 'advanced', label: 'Filtro avançado', description: 'Refinamento dos resultados da primeira seleção.' },
+    { id: 'relevant', label: 'Relevantes', description: 'Publicações com potencial de aderência relevante.' },
+    { id: 'highlights', label: 'Destaques', description: 'Publicações selecionadas para atenção prioritária.' },
+    { id: 'curation', label: 'Curadoria da IA', description: 'Resumo dos destaques, quando houver itens para analisar.' }
+  ];
+  function layerTabs(day, s, title) {
+    const selected = layers.find((layer) => layer.id === s.layer) || layers[0];
+    const panelId = `layer-panel-${day.date}`;
+    const tabs = layers.map((layer) => `<button id="layer-tab-${day.date}-${layer.id}" type="button" role="tab" aria-controls="${panelId}" aria-selected="${layer.id === selected.id}" tabindex="${layer.id === selected.id ? 0 : -1}" class="layer-tab ${layer.id === selected.id ? 'active' : ''}" data-layer="${layer.id}">${esc(layer.label)}</button>`).join('');
+    if (selected.id === 'all') return `<div class="all-label layer-area"><div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div></div>`;
+    const settings = s.layerSettings ? `<div class="layer-settings" id="layer-settings-${day.date}"><strong>Parâmetros desta camada</strong><p>Os critérios serão definidos e aprovados em uma próxima etapa.</p><span>Configuração ilustrativa · nenhuma regra aplicada</span></div>` : '';
+    return `<div class="all-label layer-area"><div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div><section id="${panelId}" class="layer-preview" role="tabpanel" aria-labelledby="layer-tab-${day.date}-${selected.id}"><div class="layer-preview-head"><div><span class="layer-preview-kicker">PRÉVIA VISUAL</span><h4>${esc(selected.label)}</h4><p>${esc(selected.description)}</p></div><button type="button" class="layer-settings-button" data-layer-settings aria-label="Configurar ${esc(selected.label)}" aria-expanded="${s.layerSettings}" aria-controls="layer-settings-${day.date}" title="Configurar ${esc(selected.label)}">⚙</button></div><p class="layer-preview-note">${selected.id === 'curation' ? 'A curadoria ainda não está disponível. Nenhuma análise de IA foi executada.' : 'Os filtros ainda não estão implementados. Nenhum resultado foi classificado nesta visualização.'}</p>${settings}</section></div>`;
   }
   function row(item) {
     const title = item.title.length > 190 ? item.title.slice(0, 187) + '…' : item.title;
@@ -154,7 +170,9 @@
     const table = s.loading ? '<p class="empty-state" role="status">Carregando publicações…</p>' : s.error ? `<p class="empty-state" role="alert">${errorText(s.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>` : s.items.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Publicações de ${esc(title)}"><table class="opportunity-table"><thead><tr><th scope="col">PUBLICAÇÃO</th><th scope="col">ÓRGÃO / ENTIDADE</th><th scope="col">TRIAGEM IN GROUPE</th><th scope="col">PRAZO / SITUAÇÃO</th><th scope="col">VALOR</th><th scope="col">FONTE</th></tr></thead><tbody>${s.items.map(row).join('')}</tbody></table></div>` : '<p class="empty-state">Nenhum registro nesta página. Atualize a consulta.</p>';
     const pagination = pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${s.page === 0 || s.loading ? 'disabled' : ''}>Anterior</button><span>Página ${s.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${s.page >= pages - 1 || s.loading ? 'disabled' : ''}>Próxima</button>` : '';
     const expand = day.total > 20 ? `<button type="button" class="day-action" data-expand ${s.loading ? 'disabled' : ''}>${s.expanded ? '20 por página' : '100 por página'}</button>` : '';
-    return `<article class="day-card" data-day="${day.date}" aria-busy="${s.loading}"><div class="day-head"><div class="day-title"><span class="day-icon">${icon('calendar')}</span><div><h3>${esc(title)}</h3><p>${esc(human(day.date, { weekday: 'long' }))}</p></div></div><p class="day-counts"><strong>${number.format(day.total)}</strong> publicações nesta seleção</p></div><div class="all-label">${currentParams().view === 'selected' || state.filter.area ? 'Sinais textuais · validação pendente' : 'Todas as publicações'}</div>${table}<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(day.total)}</span><div class="day-actions">${pagination}${expand}</div></div></article>`;
+    const currentSelection = currentParams().view === 'selected' || state.filter.area ? '<p class="layer-selection-note">Seleção atual: sinais textuais · validação pendente</p>' : '';
+    const allResults = s.layer === 'all' ? `${currentSelection}<div id="layer-panel-${day.date}" role="tabpanel" aria-labelledby="layer-tab-${day.date}-all">${table}<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(day.total)}</span><div class="day-actions">${pagination}${expand}</div></div></div>` : '';
+    return `<article class="day-card" data-day="${day.date}" aria-busy="${s.loading}"><div class="day-head"><div class="day-title"><span class="day-icon">${icon('calendar')}</span><div><h3>${esc(title)}</h3><p>${esc(human(day.date, { weekday: 'long' }))}</p></div></div><p class="day-counts"><strong>${number.format(day.total)}</strong> publicações nesta seleção</p></div>${layerTabs(day, s, title)}${allResults}</article>`;
   }
   function replaceDay(day, focus) {
     const card = $(`[data-day="${day.date}"]`);
@@ -321,10 +339,21 @@
     const card = button.closest('[data-day]'); if (!card) return;
     const day = state.days.find((d) => d.date === card.dataset.day); if (!day) return;
     const s = dayState(day.date); let focus;
+    if (button.dataset.layer) { s.layer = button.dataset.layer; s.layerSettings = false; return replaceDay(day, `[data-layer="${s.layer}"]`); }
+    if (button.hasAttribute('data-layer-settings')) { s.layerSettings = !s.layerSettings; return replaceDay(day, '[data-layer-settings]'); }
     if (button.hasAttribute('data-expand')) { s.expanded = !s.expanded; s.page = 0; focus = '[data-expand]'; }
     else if (button.dataset.page) { const pages = Math.ceil(day.total / (s.expanded ? 100 : 20)); s.page = Math.max(0, Math.min(pages - 1, s.page + (button.dataset.page === 'next' ? 1 : -1))); focus = `[data-page="${button.dataset.page}"]:not(:disabled)`; }
     else if (!button.hasAttribute('data-retry')) return;
     loadDay(day, focus);
+  });
+  $('#feed').addEventListener('keydown', (event) => {
+    const tab = event.target.closest('.layer-tab');
+    if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const tabs = [...tab.parentElement.querySelectorAll('.layer-tab')];
+    const index = tabs.indexOf(tab);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[next].click();
   });
   $('#dialog-close').addEventListener('click', () => $('#details').close());
   $('#details').addEventListener('close', () => { state.detailRequest++; if (state.opener?.isConnected) state.opener.focus(); });
