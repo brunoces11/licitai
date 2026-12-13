@@ -1,6 +1,11 @@
 /CONTEXTO_EMAIL_ERIK.txt
 /PERFIL_INGROUPE.txt
 
+# Arquivos locais de ambiente e segredos; exemplos podem ser versionados.
+.env
+.env.*
+!.env.example
+
 # Dados de execucao e backups locais do PNCP.
 /pncp*.sqlite3
 /pncp*.sqlite3-wal
