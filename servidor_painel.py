@@ -395,6 +395,26 @@ class Handler(SimpleHTTPRequestHandler):
             self.log_error('Não foi possível consultar a base nesta solicitação.')
             self.json_response({'error': 'Falha na leitura das bases. Tente novamente.'}, 503)
 
+    def do_POST(self):
+        url = urlsplit(self.path)
+        if url.path not in {'/api/collector/pause', '/api/collector/resume'}:
+            self.json_response({'error': 'Rota não encontrada.'}, 404)
+            return
+        origin = self.headers.get('Origin')
+        allowed_origin = f'http://{self.headers.get("Host", "")}'
+        if origin and origin != allowed_origin:
+            self.json_response({'error': 'Origem não autorizada.'}, 403)
+            return
+        if not self.supervisor:
+            self.json_response({'error': 'Supervisão do coletor indisponível.'}, 503)
+            return
+        try:
+            result = (self.supervisor.pause() if url.path.endswith('/pause')
+                      else self.supervisor.resume())
+            self.json_response(result)
+        except RuntimeError as error:
+            self.json_response({'error': str(error)}, 503)
+
 
 class CollectorSupervisor:
     """Mantém um coletor único ativo enquanto o servidor do painel estiver ativo."""
@@ -407,6 +427,8 @@ class CollectorSupervisor:
         self.cycle_interval = cycle_interval
         self.retry_interval = retry_interval
         self._stop = threading.Event()
+        self._worker_stop = threading.Event()
+        self._paused = threading.Event()
         self._status_lock = threading.RLock()
         self._status = {
             'state': 'offline', 'message': 'Coletor aguardando inicialização.',
@@ -426,6 +448,7 @@ class CollectorSupervisor:
         with self._status_lock:
             result = dict(self._status)
             result['worker_alive'] = bool(self._worker and self._worker.is_alive())
+            result['paused'] = self._paused.is_set()
             return result
 
     def start(self):
@@ -433,14 +456,40 @@ class CollectorSupervisor:
             if self._monitor and self._monitor.is_alive():
                 return
             self._stop.clear()
-            self._update(state='iniciando', message='Iniciando monitoramento do coletor.',
-                         last_error=None)
+            self._worker_stop.clear()
+            if self._paused.is_set():
+                self._update(state='offline', message='Coletor pausado para preenchimento.')
+            else:
+                self._update(state='iniciando', message='Iniciando monitoramento do coletor.',
+                             last_error=None)
             self._monitor = threading.Thread(target=self._monitor_loop,
                                              name='pncp-monitor', daemon=True)
             self._monitor.start()
 
+    def pause(self):
+        self._paused.set()
+        self._worker_stop.set()
+        worker = self._worker
+        if worker and worker is not threading.current_thread():
+            worker.join(timeout=70)
+        if worker and worker.is_alive():
+            self._update(state='erro', message='O coletor não confirmou a pausa; o preenchimento não pode iniciar.',
+                         last_error='Worker ainda ativo após 70 segundos.')
+            raise RuntimeError('O coletor contínuo ainda está ativo; o preenchimento não foi iniciado.')
+        self._update(state='offline', message='Coletor contínuo pausado para preenchimento.',
+                     retry_in_seconds=None, last_error=None)
+        return self.status()
+
+    def resume(self):
+        self._paused.clear()
+        self._worker_stop.clear()
+        self._update(state='iniciando', message='Retomada do coletor contínuo solicitada.',
+                     retry_in_seconds=None, last_error=None)
+        return self.status()
+
     def stop(self):
         self._stop.set()
+        self._worker_stop.set()
         monitor = self._monitor
         worker = self._worker
         if monitor and monitor is not threading.current_thread():
@@ -451,6 +500,10 @@ class CollectorSupervisor:
 
     def _monitor_loop(self):
         while not self._stop.is_set():
+            if self._paused.is_set():
+                self._update(state='offline', message='Coletor contínuo pausado para preenchimento.')
+                self._stop.wait(self.monitor_interval)
+                continue
             worker = self._worker
             if worker is None or not worker.is_alive():
                 self._update(state='iniciando', message='Iniciando ou recuperando o worker do coletor.',
@@ -466,7 +519,7 @@ class CollectorSupervisor:
         sleep_state = None
         client = None
         try:
-            while not self._stop.is_set():
+            while not self._worker_stop.is_set() and not self._stop.is_set():
                 try:
                     if lock_file is None:
                         lock_file = collector.acquire_lock(str(self.database.resolve()) + '.lock')
@@ -475,26 +528,28 @@ class CollectorSupervisor:
                     if sleep_state is None:
                         sleep_state = collector.prevent_sleep()
                     if client is None:
-                        client = collector.Client(db, stop_event=self._stop, on_status=self._update)
+                        client = collector.Client(db, stop_event=self._worker_stop, on_status=self._update)
                         self._update(state='coletando',
                                      message=f'Coleta retomada a partir de {self.first_day.isoformat()}.',
                                      day=self.first_day.isoformat(), last_error=None)
                     today = dt.datetime.now(collector.BRAZIL).date()
                     collector.work(db, client, self.first_day, today, include_today=True,
-                                   stop_event=self._stop, on_status=self._update)
+                                   stop_event=self._worker_stop, on_status=self._update)
                 except collector.CollectorStopped:
                     break
                 except Exception as error:
                     LOG.exception('Falha no ciclo do coletor; o progresso salvo será retomado.')
                     self._update(state='erro', message='Falha no coletor; retomada automática programada.',
                                  last_error=str(error), retry_in_seconds=self.retry_interval)
-                    if self._stop.wait(self.retry_interval):
+                    if self._worker_stop.wait(self.retry_interval) or self._stop.is_set():
                         break
                     continue
+                if self._worker_stop.is_set() or self._stop.is_set():
+                    break
                 self._update(state='aguardando',
                              message=f'Varredura concluída; nova verificação em {self.cycle_interval} segundos.',
                              retry_in_seconds=self.cycle_interval, last_error=None)
-                if self._stop.wait(self.cycle_interval):
+                if self._worker_stop.wait(self.cycle_interval) or self._stop.is_set():
                     break
         finally:
             if sleep_state:
