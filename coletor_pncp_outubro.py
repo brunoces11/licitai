@@ -10,9 +10,9 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from coletor_pncp import ROOT, Client, acquire_lock, connect, prevent_sleep, work
+from coletor_pncp import DATA_DIR, DEFAULT_DATABASE, Client, acquire_lock, connect, prevent_sleep, work
 
-PANEL_URL = os.environ.get('PNCP_PANEL_URL', 'http://127.0.0.1:8765').rstrip('/')
+PANEL_URL = os.environ.get('PNCP_PANEL_URL', 'http://127.0.0.1:8000').rstrip('/')
 
 
 def control_panel(action):
@@ -27,8 +27,8 @@ def control_panel(action):
 
 
 def main():
-    banco = ROOT / 'pncp_recentes.sqlite3'
-    log = ROOT / 'coletor_pncp_outubro.log'
+    banco = DEFAULT_DATABASE
+    log = DATA_DIR / 'coletor_pncp_outubro.log'
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s %(levelname)s %(message)s',

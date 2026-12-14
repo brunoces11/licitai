@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pncp_documents
+import coletor_pncp as collector
 from funil_pncp import Catalog, PipelineWorker, canonical_json, connect, digest
 
 
@@ -101,7 +102,8 @@ class DocumentPersistenceTests(unittest.TestCase):
                     'content_hash': 'a' * 64, 'extract_status': 'extracted',
                     'text_content': 'Critérios técnicos e requisitos de habilitação.'}
         with tempfile.TemporaryDirectory() as folder:
-            catalog = Catalog(Path(folder) / 'catalog.sqlite3')
+            with patch.dict('os.environ', {'OPENAI_EMBEDDING_DIMENSIONS': '2'}):
+                catalog = Catalog(Path(folder) / 'catalog.sqlite3')
             catalog.ingest('source.sqlite3', 0, [row], profile)
             raw_hash = digest(raw_text)
             document_hash = catalog.store_documents('test-record', raw_hash, [document])
@@ -127,6 +129,49 @@ class DocumentPersistenceTests(unittest.TestCase):
             self.assertNotEqual(updated_hash, document_hash)
             with self.assertRaisesRegex(RuntimeError, 'não encontrado'):
                 catalog.get_embedding('test-record', raw_hash, profile_hash, updated_hash, 'embedding-test')
+
+    def test_completed_import_cursor_picks_up_later_raw_rows(self):
+        profile = type('Profile', (), {
+            'fingerprint': 'profile-test',
+            'analyse': lambda self, obj, complement: {'status': 'potential', 'areas': [], 'reason': 'test'},
+        })()
+
+        def row(key):
+            raw_text = json.dumps({'numeroControlePNCP': key}, ensure_ascii=False)
+            return {'numero_controle': key, 'data_publicacao': '2026-12-14', 'data_atualizacao': '',
+                    'modalidade': 1, 'objeto': 'Contratação de serviço', 'dados_json': raw_text,
+                    'coletado_em': '2026-12-14T12:00:00+00:00'}
+
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / 'pncp.sqlite3'
+            raw_db = collector.connect(database)
+            try:
+                first = row('first-record')
+                with raw_db:
+                    raw_db.execute('INSERT INTO contratacoes VALUES(?,?,?,?,?,?,?)', tuple(first.values()))
+            finally:
+                raw_db.close()
+            catalog = Catalog(database)
+            catalog.ingest(database.name, 0, [first], profile)
+            with connect(database) as db:
+                db.execute('''INSERT INTO import_state(source_db,cursor_rowid,complete,imported,updated_at)
+                    VALUES(?,1,1,1,'2026-12-14T12:00:00+00:00')''', (database.name,))
+            raw_db = collector.connect(database)
+            try:
+                second = row('second-record')
+                with raw_db:
+                    raw_db.execute('INSERT INTO contratacoes VALUES(?,?,?,?,?,?,?)', tuple(second.values()))
+            finally:
+                raw_db.close()
+
+            worker = PipelineWorker(catalog, [database], lambda: profile)
+            imported, complete = worker._import_next(database, profile, 0)
+
+            self.assertEqual(imported, 1)
+            self.assertFalse(complete)
+            with connect(database, readonly=True) as db:
+                self.assertIsNotNone(db.execute(
+                    'SELECT 1 FROM records WHERE numero_controle=?', ('second-record',)).fetchone())
 
     def test_pipeline_persists_attachments_before_queuing_embedding(self):
         profile = type('Profile', (), {

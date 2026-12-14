@@ -900,8 +900,6 @@ class PipelineWorker:
         with connect(self.catalog.path) as cat:
             state = cat.execute('SELECT cursor_rowid,complete FROM import_state WHERE source_db=?', (source.name,)).fetchone()
             cursor = state['cursor_rowid'] if state else 0
-            if state and state['complete']:
-                return 0, True
         with connect(source, readonly=True) as raw:
             rows = raw.execute('SELECT rowid AS _rowid,* FROM contratacoes WHERE rowid>? ORDER BY rowid LIMIT ?',
                                (cursor, self.batch_size)).fetchall()

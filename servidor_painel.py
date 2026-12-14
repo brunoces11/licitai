@@ -22,13 +22,13 @@ from funil_pncp import Catalog, PipelineWorker
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get('INGROUP_DATA_DIR', ROOT)).resolve()
-DATABASES = ('pncp.sqlite3', 'pncp_recentes.sqlite3')
+DATABASES = ('pncp.sqlite3',)
 DATABASE_PATHS = tuple(DATA_DIR / name for name in DATABASES)
 STATES = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split()
 COLLECTOR_FIRST_DAY = dt.date(2026, 11, 21)
-COLLECTOR_DATABASE = DATA_DIR / 'pncp_recentes.sqlite3'
-COLLECTOR_LOG = DATA_DIR / 'coletor_pncp_recentes.log'
-FUNNEL_DATABASE = DATA_DIR / 'pncp_funil.sqlite3'
+COLLECTOR_DATABASE = DATA_DIR / 'pncp.sqlite3'
+COLLECTOR_LOG = DATA_DIR / 'coletor_pncp.log'
+FUNNEL_DATABASE = DATA_DIR / 'pncp.sqlite3'
 LOG = logging.getLogger('painel.coletor')
 
 

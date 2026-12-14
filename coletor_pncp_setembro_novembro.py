@@ -6,12 +6,12 @@ from logging.handlers import RotatingFileHandler
 import sqlite3
 import time
 
-from coletor_pncp import ROOT, Client, acquire_lock, connect, prevent_sleep, work
+from coletor_pncp import DATA_DIR, DEFAULT_DATABASE, Client, acquire_lock, connect, prevent_sleep, work
 
 
 def main():
-    banco = ROOT / 'pncp_recentes.sqlite3'
-    log = ROOT / 'coletor_pncp_setembro_novembro.log'
+    banco = DEFAULT_DATABASE
+    log = DATA_DIR / 'coletor_pncp_setembro_novembro.log'
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s %(levelname)s %(message)s',

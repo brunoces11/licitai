@@ -19,6 +19,9 @@ import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get('INGROUP_DATA_DIR', ROOT)).resolve()
+DEFAULT_DATABASE = DATA_DIR / 'pncp.sqlite3'
+DEFAULT_LOG = DATA_DIR / 'coletor_pncp.log'
 BASE = 'https://pncp.gov.br'
 PAGE_SIZE = 50
 BRAZIL = dt.timezone(dt.timedelta(hours=-3))
@@ -370,8 +373,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inicio', type=dt.date.fromisoformat, default=dt.date(2026, 10, 1))
     parser.add_argument('--fim', type=dt.date.fromisoformat, default=dt.date(2026, 11, 7))
-    parser.add_argument('--banco', type=Path, default=ROOT / 'pncp.sqlite3')
-    parser.add_argument('--log', type=Path, default=ROOT / 'coletor_pncp.log')
+    parser.add_argument('--banco', type=Path, default=DEFAULT_DATABASE)
+    parser.add_argument('--log', type=Path, default=DEFAULT_LOG)
     args = parser.parse_args()
     if args.inicio > args.fim:
         parser.error('A data inicial deve ser anterior ou igual à final.')
