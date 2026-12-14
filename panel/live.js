@@ -9,7 +9,7 @@
   const shortDate = (date) => human(date, { day: '2-digit', month: '2-digit', year: 'numeric' });
   const shifted = (date, days) => { const value = new Date(`${date}T12:00:00Z`); value.setUTCDate(value.getUTCDate() + days); return value.toISOString().slice(0, 10); };
   const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
-  const labels = { potential: 'Sinal textual', insufficient: 'Revisar contexto', pending: 'Não analisada' };
+  const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
   const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), outcomeStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null };

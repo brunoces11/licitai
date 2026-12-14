@@ -86,6 +86,55 @@ class DocumentCollectionTests(unittest.TestCase):
 
 
 class DocumentPersistenceTests(unittest.TestCase):
+    def test_triage_reprocess_preserves_persisted_ai_and_embedding_results(self):
+        initial_profile = type('Profile', (), {
+            'fingerprint': 'triage-profile',
+            'analyse': lambda self, obj, complement: {
+                'status': 'insufficient', 'areas': [{'id': '01'}], 'reason': 'old classification'},
+        })()
+        updated_profile = type('Profile', (), {
+            'fingerprint': 'triage-profile',
+            'analyse': lambda self, obj, complement: {
+                'status': 'potential', 'areas': [{'id': '01'}], 'reason': 'direct signal'},
+        })()
+        raw = {'numeroControlePNCP': 'triage-record'}
+        raw_text = json.dumps(raw, ensure_ascii=False)
+        row = {'numero_controle': 'triage-record', 'data_publicacao': '2026-12-14', 'data_atualizacao': '',
+               'modalidade': 1, 'objeto': 'Identidade digital', 'dados_json': raw_text,
+               'coletado_em': '2026-12-14T12:00:00+00:00'}
+        with tempfile.TemporaryDirectory() as folder:
+            catalog = Catalog(Path(folder) / 'catalog.sqlite3')
+            catalog.ingest('source.sqlite3', 0, [row], initial_profile)
+            with connect(catalog.path) as db:
+                db.execute('''UPDATE records SET embedding_status='embedded',llm_status='completed',
+                    llm_classification='relevant',llm_score=91,llm_summary='Resumo persistido',
+                    llm_result_json='{"score":91}',embedding_model='embedding-test',
+                    llm_model='analysis-test',analyzed_at='2026-12-14T12:00:00+00:00' ''')
+                db.execute('''INSERT INTO vector_embeddings(record_id,model,dimensions,content_hash,
+                    profile_hash,documents_hash,embedding,created_at)
+                    SELECT id,'embedding-test',2,content_hash,profile_hash,documents_hash,?,?
+                    FROM records WHERE numero_controle='triage-record' ''', (b'\x00' * 8, '2026-12-14'))
+
+            processed, complete = catalog.reprocess_triage_batch(updated_profile, 10)
+            self.assertEqual(processed, 1)
+            self.assertFalse(complete)
+            self.assertEqual(catalog.reprocess_triage_batch(updated_profile, 10), (0, True))
+            with connect(catalog.path, readonly=True) as db:
+                record = db.execute('''SELECT relevant_status,llm_status,llm_classification,llm_score,
+                    llm_summary,llm_result_json,embedding_status,embedding_model,llm_model
+                    FROM records WHERE numero_controle='triage-record' ''').fetchone()
+                vector = db.execute('SELECT embedding FROM vector_embeddings').fetchone()
+            self.assertEqual(record['relevant_status'], 'potential')
+            self.assertEqual(record['llm_status'], 'completed')
+            self.assertEqual(record['llm_classification'], 'relevant')
+            self.assertEqual(record['llm_score'], 91)
+            self.assertEqual(record['llm_summary'], 'Resumo persistido')
+            self.assertEqual(record['llm_result_json'], '{"score":91}')
+            self.assertEqual(record['embedding_status'], 'embedded')
+            self.assertEqual(record['embedding_model'], 'embedding-test')
+            self.assertEqual(record['llm_model'], 'analysis-test')
+            self.assertEqual(vector['embedding'], b'\x00' * 8)
+
     def test_document_text_and_hash_are_persisted_with_record(self):
         profile = type('Profile', (), {
             'fingerprint': 'profile-test',

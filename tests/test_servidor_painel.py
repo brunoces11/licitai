@@ -75,6 +75,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(p.matches('Aquisição de sabis'), {})
         self.assertEqual(p.analyse('Controle de ponto com ABIS')['status'], 'insufficient')
         self.assertEqual(p.analyse('ABIS')['status'], 'potential')
+        complement_only = p.analyse('Serviço administrativo', 'Autenticação forte para usuários')
+        self.assertEqual(complement_only['status'], 'insufficient')
+        self.assertIn('apenas na informação complementar', complement_only['reason'])
 
     def test_exploratory_filter_includes_caution_and_complement(self):
         result = self.repo.days({**self.args, 'view': 'selected'})

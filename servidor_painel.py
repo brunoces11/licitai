@@ -108,11 +108,17 @@ class Profile:
                                  r'catraca|fechadura|frequencia facial|videomonitoramento|'
                                  r'licitante.{0,80}(certificado|assinatura)|'
                                  r'(certificado|assinatura).{0,80}(licitante|proponente)', context))
-        return {'status': ('insufficient' if caution else 'potential') if areas else 'pending',
+        # Sinal no objeto sem ressalva é evidência direta; sinal apenas no
+        # complemento, ou acompanhado de ressalva conhecida, exige revisão.
+        direct = bool(matches)
+        status = ('insufficient' if caution or not direct else 'potential') if areas else 'pending'
+        reason = ('Nenhum termo do perfil localizado; não avançou na triagem textual.' if not areas else
+                  'Sinal textual com ressalva de escopo; revisar antes de considerar aderente.' if caution else
+                  'Sinal localizado apenas na informação complementar; revisar o contexto do objeto.' if not direct else
+                  'Sinal textual direto no objeto; conferir os limites da categoria e os documentos.')
+        return {'status': status,
                 'areas': areas,
-                'reason': ('Sinal textual com ressalva de escopo; conferir exclusões e documentos.' if caution
-                           else 'Termo do perfil localizado; confirmar a entrega nos documentos.') if areas
-                          else 'Sem termo do perfil localizado; análise documental pendente.'}
+                'reason': reason}
 
 
 class Repository:
