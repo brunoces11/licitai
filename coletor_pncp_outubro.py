@@ -1,29 +1,14 @@
 """Preenche as lacunas de 2 a 19 de outubro de 2026 e encerra ao concluir."""
 
 import datetime as dt
-import json
 import logging
 from logging.handlers import RotatingFileHandler
-import os
 import sqlite3
 import time
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
 
 from coletor_pncp import DATA_DIR, DEFAULT_DATABASE, Client, acquire_lock, connect, prevent_sleep, work
-
-PANEL_URL = os.environ.get('PNCP_PANEL_URL', 'http://127.0.0.1:8000').rstrip('/')
-
-
-def control_panel(action):
-    request = Request(
-        f'{PANEL_URL}/api/collector/{action}',
-        data=b'{}',
-        headers={'Content-Type': 'application/json'},
-        method='POST',
-    )
-    with urlopen(request, timeout=80) as response:
-        return json.load(response)
+from controle_painel_pncp import pause_collector, resume_collector
 
 
 def main():
@@ -41,13 +26,9 @@ def main():
     trava = None
     db = None
     sleep_state = None
-    pause_requested = False
+    resume_after = False
     try:
-        pause_requested = True
-        status = control_panel('pause')
-        if status.get('paused') is not True or status.get('worker_alive') is not False:
-            raise RuntimeError('O painel não confirmou a pausa do coletor contínuo.')
-        logger.info('Coletor contínuo pausado; iniciando preenchimento de outubro.')
+        resume_after = pause_collector(logger)
         trava = acquire_lock(str(banco.resolve()) + '.lock')
         db = connect(banco)
         cliente = Client(db)
@@ -75,11 +56,10 @@ def main():
                 db.close()
             if trava is not None:
                 trava.close()
-            if pause_requested:
+            if resume_after:
                 try:
-                    control_panel('resume')
-                    logger.info('Coletor contínuo retomado após o preenchimento.')
-                except (HTTPError, URLError, TimeoutError):
+                    resume_collector(logger)
+                except (HTTPError, URLError, TimeoutError, RuntimeError):
                     logger.exception('Preenchimento terminou, mas não consegui retomar o coletor contínuo.')
 
 

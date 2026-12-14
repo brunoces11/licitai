@@ -910,7 +910,7 @@ class PipelineWorker:
             with connect(self.catalog.path) as cat:
                 cat.execute('''INSERT INTO import_state(source_db,cursor_rowid,complete,imported,updated_at)
                     VALUES(?,?,0,?,?) ON CONFLICT(source_db) DO UPDATE SET cursor_rowid=excluded.cursor_rowid,
-                    imported=import_state.imported+excluded.imported,updated_at=excluded.updated_at''',
+                    complete=0,imported=import_state.imported+excluded.imported,updated_at=excluded.updated_at''',
                     (source.name, new_cursor, len(batch), utc_now()))
             return count, False
         with connect(self.catalog.path) as cat:

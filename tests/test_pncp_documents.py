@@ -172,6 +172,15 @@ class DocumentPersistenceTests(unittest.TestCase):
             with connect(database, readonly=True) as db:
                 self.assertIsNotNone(db.execute(
                     'SELECT 1 FROM records WHERE numero_controle=?', ('second-record',)).fetchone())
+                self.assertEqual(db.execute(
+                    'SELECT complete FROM import_state WHERE source_db=?', (database.name,)).fetchone()[0], 0)
+
+            imported, complete = worker._import_next(database, profile, 0)
+            self.assertEqual(imported, 0)
+            self.assertTrue(complete)
+            with connect(database, readonly=True) as db:
+                self.assertEqual(db.execute(
+                    'SELECT complete FROM import_state WHERE source_db=?', (database.name,)).fetchone()[0], 1)
 
     def test_pipeline_persists_attachments_before_queuing_embedding(self):
         profile = type('Profile', (), {
