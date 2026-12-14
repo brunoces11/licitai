@@ -8,6 +8,7 @@ import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -20,12 +21,14 @@ from funil_pncp import Catalog, PipelineWorker
 
 
 ROOT = Path(__file__).resolve().parent
+DATA_DIR = Path(os.environ.get('INGROUP_DATA_DIR', ROOT)).resolve()
 DATABASES = ('pncp.sqlite3', 'pncp_recentes.sqlite3')
+DATABASE_PATHS = tuple(DATA_DIR / name for name in DATABASES)
 STATES = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR SC SP SE TO'.split()
 COLLECTOR_FIRST_DAY = dt.date(2026, 11, 21)
-COLLECTOR_DATABASE = ROOT / 'pncp_recentes.sqlite3'
-COLLECTOR_LOG = ROOT / 'coletor_pncp_recentes.log'
-FUNNEL_DATABASE = ROOT / 'pncp_funil.sqlite3'
+COLLECTOR_DATABASE = DATA_DIR / 'pncp_recentes.sqlite3'
+COLLECTOR_LOG = DATA_DIR / 'coletor_pncp_recentes.log'
+FUNNEL_DATABASE = DATA_DIR / 'pncp_funil.sqlite3'
 LOG = logging.getLogger('painel.coletor')
 
 
@@ -626,19 +629,23 @@ def main():
     parser.add_argument('--habilitar-ia', action='store_true',
                         help='Habilita chamadas externas de embeddings e análise LLM; requer modelos e chave no .env.')
     args = parser.parse_args()
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
     catalog = Catalog(FUNNEL_DATABASE)
-    pipeline = PipelineWorker(catalog, [ROOT / name for name in DATABASES],
-                              lambda: Repository().profile(), ai_enabled=args.habilitar_ia)
-    Handler.repository = Repository(catalog=catalog, pipeline_status=pipeline.status)
+    pipeline = PipelineWorker(catalog, DATABASE_PATHS,
+                              lambda: Repository(databases=DATABASE_PATHS).profile(),
+                              ai_enabled=args.habilitar_ia)
+    Handler.repository = Repository(databases=DATABASE_PATHS, catalog=catalog,
+                                    pipeline_status=pipeline.status)
     supervisor = CollectorSupervisor()
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s',
                         handlers=[logging.StreamHandler(),
                                   collector.RotatingFileHandler(COLLECTOR_LOG, maxBytes=10_000_000,
                                                                 backupCount=5, encoding='utf-8')])
-    with ThreadingHTTPServer(('127.0.0.1', args.porta), Handler) as server:
+    bind_host = os.environ.get('INGROUP_BIND_HOST', '127.0.0.1')
+    with ThreadingHTTPServer((bind_host, args.porta), Handler) as server:
         Handler.supervisor = supervisor
-        print(f'Painel: http://127.0.0.1:{args.porta}/ — coletor supervisionado ativo', flush=True)
+        print(f'Painel: http://{bind_host}:{args.porta}/ — coletor supervisionado ativo', flush=True)
         try:
             pipeline.start()
             supervisor.start()
