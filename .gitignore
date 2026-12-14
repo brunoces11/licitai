@@ -2,6 +2,7 @@
 /PERFIL_INGROUPE.txt
 
 # Arquivos locais de ambiente e segredos; exemplos podem ser versionados.
+.venv/
 .env
 .env.*
 !.env.example
