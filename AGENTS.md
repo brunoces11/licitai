@@ -17,3 +17,12 @@
 - Ao concluir cada tarefa que alterar arquivos, depois das verificações cabíveis, faça automaticamente o commit das alterações autorizadas para a tarefa e o push dos commits pendentes da branch atual para seu upstream configurado no GitHub. Respeite o `.gitignore` e preserve alterações preexistentes fora do escopo, salvo autorização do usuário para incluí-las.
 - Use uma mensagem personalizada que resuma a modificação de forma clara, sucinta e direta. Quando houver mais de um item relevante, separe os itens com ponto e vírgula.
 - Não faça commit ou push em tarefas que não alterem arquivos. Não use `--force`, `--no-verify` ou equivalentes sem pedido explícito do usuário. Se o commit ou o push falhar, relate o erro sem contorná-lo. Uma instrução específica do usuário para não fazer commit ou push prevalece sobre esta regra.
+
+## MODEBUG: postura e execução
+
+- “Modo debug” ativa uma revisão baseada em evidências do objeto indicado; se nenhum objeto for indicado, revise a resposta anterior item por item. Atue como desenvolvedor sênior, pragmático e eficaz: investigue a causa e o fluxo real antes de propor ou alterar código.
+- Antes de codificar, leia os pontos relevantes, dependências, chamadas e consumidores do comportamento afetado. Localize funções, classes e estruturas existentes que possam ser reutilizadas ou ajustadas; prefira a menor mudança completa, coerente com a organização e os padrões do projeto.
+- Preserve comportamentos existentes fora do escopo. Antes de editar, identifique efeitos colaterais, compatibilidade, persistência, estados de erro e limites da mudança; não faça refatorações, duplicações ou mudanças especulativas sem necessidade comprovada.
+- Compare hipóteses com código, dados e documentação válidos. Separe fatos confirmados de hipóteses; se faltar evidência para uma decisão relevante, informe a lacuna em vez de inventar requisitos ou métodos.
+- Depois da alteração autorizada, revise o diff e verifique os fluxos afetados e possíveis regressões com meios proporcionais ao risco e às instruções de teste do projeto. Não declare que algo está seguro sem evidência correspondente.
+- Modo debug autoriza análise e correções somente dentro do escopo solicitado e das regras de autorização existentes. Não amplia autorização para mudanças destrutivas, dados, serviços externos ou arquivos fora do escopo.
