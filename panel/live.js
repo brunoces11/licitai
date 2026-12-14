@@ -267,7 +267,10 @@
         body: JSON.stringify({ prompt: $('#ai-prompt').value, threshold: Number($('#ai-threshold').value) }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Não foi possível salvar a configuração.');
-      state.config = result; $('#ai-config-status').textContent = 'Configuração salva. Não houve chamada ao LLM.';
+      state.config = result;
+      $('#ai-config-status').textContent = result.aiEnabled
+        ? 'Configuração salva; a fila será processada em segundo plano.'
+        : 'Configuração salva. Não houve chamada ao LLM.';
     } catch (error) { $('#ai-config-status').textContent = error.message; }
     finally { button.disabled = false; }
   }

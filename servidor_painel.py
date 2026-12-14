@@ -282,6 +282,7 @@ class Repository:
             with self.lock:
                 self.cache[key] = result
             return result
+
         key = (self.fingerprint(), tuple(sorted(args.items())))
         with self.lock:
             if key in self.cache:
@@ -300,6 +301,13 @@ class Repository:
             while len(self.cache) > 24:
                 self.cache.popitem(last=False)
         return result
+
+    def funnel_configuration(self):
+        if not self.catalog:
+            return {'prompt': '', 'threshold': 80, 'aiEnabled': False}
+        configuration = self.catalog.configuration()
+        configuration['aiEnabled'] = bool(self.pipeline_status().get('ai_enabled', False))
+        return configuration
 
     def records(self, args):
         if self.catalog:
@@ -414,8 +422,7 @@ class Handler(SimpleHTTPRequestHandler):
             elif url.path == '/api/pipeline':
                 result = self.repository.pipeline_status()
             elif url.path == '/api/funnel-config':
-                result = self.repository.catalog.configuration() if self.repository.catalog else {
-                    'prompt': '', 'threshold': 80, 'aiEnabled': False}
+                result = self.repository.funnel_configuration()
             else:
                 self.json_response({'error': 'Rota não encontrada.'}, 404)
                 return
@@ -447,6 +454,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ValueError('Configuração inválida.')
                 result = self.repository.catalog.save_configuration(body.get('prompt'), body.get('threshold'))
+                result['aiEnabled'] = bool(self.repository.pipeline_status().get('ai_enabled', False))
                 self.json_response(result)
             except (ValueError, json.JSONDecodeError) as error:
                 self.json_response({'error': str(error)}, 400)
@@ -615,10 +623,12 @@ class CollectorSupervisor:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--porta', type=int, default=8000)
+    parser.add_argument('--habilitar-ia', action='store_true',
+                        help='Habilita chamadas externas de embeddings e análise LLM; requer modelos e chave no .env.')
     args = parser.parse_args()
     catalog = Catalog(FUNNEL_DATABASE)
     pipeline = PipelineWorker(catalog, [ROOT / name for name in DATABASES],
-                              lambda: Repository().profile())
+                              lambda: Repository().profile(), ai_enabled=args.habilitar_ia)
     Handler.repository = Repository(catalog=catalog, pipeline_status=pipeline.status)
     supervisor = CollectorSupervisor()
     logging.basicConfig(level=logging.INFO,
