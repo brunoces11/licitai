@@ -1,4 +1,4 @@
-"""Executa o coletor do PNCP para os dias 8 a 18 de novembro de 2026."""
+"""Executa o coletor do PNCP para o período de 20 de outubro a 20 de novembro de 2026."""
 
 import sys
 from pathlib import Path
@@ -10,8 +10,8 @@ if __name__ == '__main__':
     raiz = Path(__file__).resolve().parent
     sys.argv = [
         sys.argv[0],
-        '--inicio', '2026-11-08',
-        '--fim', '2026-11-18',
+        '--inicio', '2026-10-20',
+        '--fim', '2026-11-20',
         '--banco', str(raiz / 'pncp_recentes.sqlite3'),
         '--log', str(raiz / 'coletor_pncp_recentes.log'),
     ]
