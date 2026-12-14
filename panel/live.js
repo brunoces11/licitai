@@ -353,10 +353,34 @@
     try { const url = new URL(value); if (['http:', 'https:'].includes(url.protocol)) return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`; } catch { /* Endereço ausente ou inválido. */ }
     return `${esc(label)}: não informado`;
   }
+  function documentDetails(item) {
+    const statusText = {
+      not_started: 'Anexos ainda não consultados. O processamento de IA está desativado.',
+      pending: 'Consulta de anexos aguardando processamento.',
+      running: 'Consultando anexos e extraindo texto localmente.',
+      failed: 'Não foi possível consultar os anexos do PNCP.',
+      empty: 'O PNCP não retornou anexos para esta contratação.',
+      completed: 'Metadados e resultados da extração foram salvos localmente.'
+    };
+    const extractionText = {
+      not_selected: 'Não baixado (limite por contratação)', extracted: 'Texto extraído',
+      truncated: 'Texto extraído parcialmente', no_text: 'PDF sem texto selecionável',
+      encrypted: 'PDF protegido por senha', unsupported: 'Formato não suportado',
+      invalid: 'Arquivo inválido', parse_error: 'Falha na leitura do arquivo',
+      too_large: 'Arquivo acima do limite de leitura', unavailable: 'Download indisponível'
+    };
+    const documents = Array.isArray(item.documents) ? item.documents : [];
+    const list = documents.length ? `<ul>${documents.map((doc) => {
+      const title = doc.file_name || `Documento PNCP ${doc.pncp_document_id}`;
+      const excerpt = doc.text_content ? `<details><summary>Ver trecho extraído</summary><p class="source-note">${esc(doc.text_content.slice(0, 1800))}</p></details>` : '';
+      return `<li>${safeLink(doc.source_url, title)} · ${esc(doc.document_type || 'Documento PNCP')} · ${esc(extractionText[doc.extract_status] || 'Status desconhecido')}${excerpt}</li>`;
+    }).join('')}</ul>` : '';
+    return `${list}<p class="source-note">${esc(statusText[item.documentsStatus] || statusText.not_started)}</p>`;
+  }
   function sourceDetails(item) {
     const fields = [['Órgão / entidade', item.org], ['Localidade', `${item.city} / ${item.uf}`], ['Número PNCP', item.id], ['Publicação', shortDate(item.day)], ['Prazo informado', item.deadline ? shortDate(item.deadline) : 'Não informado'], ['Valor estimado', item.value === null ? 'Não informado' : money.format(item.value)], ['Situação na coleta', item.situation], ['Modalidade', item.modality]];
     const areas = item.areas.length ? item.areas.map((area) => `<p><strong>${esc(area.id)}. ${esc(area.title)}</strong> · peso da área: ${area.weight}%</p><p class="source-evidence">${esc(area.field)}: “${esc(area.evidence)}”</p>`).join('') : '<p>Nenhum termo do perfil localizado. Isso não substitui a análise documental.</p>';
-    return `<section class="source-summary"><div class="source-summary-heading"><h3>Dados da publicação</h3><span>PNCP · dados coletados</span></div><dl class="source-facts">${fields.map(([key, value]) => `<div><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl><div class="source-context"><div><h4>Objeto completo</h4><p>${esc(item.object)}</p>${item.complement ? `<h4>Informação complementar</h4><p>${esc(item.complement)}</p>` : ''}</div><div><h4>Triagem exploratória · ${esc(labels[item.status])}</h4><p>${esc(item.reason)}</p>${areas}<p class="source-evidence">Termos são pistas. Aderência, capacidade de atendimento e oportunidade aberta dependem de confirmação documental. Nenhuma nota ou corte de pontuação foi aplicado.</p></div></div></section><section class="detail-block" id="sources"><h3>Fontes e documentos</h3><p>${safeLink(item.officialUrl, 'Página do registro no PNCP')}</p><p>${safeLink(item.originUrl, 'Sistema de origem')}</p><p>${safeLink(item.processUrl, 'Processo eletrônico')}</p><p>Anexos ainda não coletados nem analisados nesta etapa.</p><p>Base: ${esc(item.database)} · Coletado em: ${esc(item.collected)} · Atualização informada pelo PNCP: ${esc(item.updated || 'Não informada')}.</p><p>O prazo e a situação acima refletem a coleta. Confirme a situação atual na fonte oficial.</p></section>`;
+    return `<section class="source-summary"><div class="source-summary-heading"><h3>Dados da publicação</h3><span>PNCP · dados coletados</span></div><dl class="source-facts">${fields.map(([key, value]) => `<div><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl><div class="source-context"><div><h4>Objeto completo</h4><p>${esc(item.object)}</p>${item.complement ? `<h4>Informação complementar</h4><p>${esc(item.complement)}</p>` : ''}</div><div><h4>Triagem exploratória · ${esc(labels[item.status])}</h4><p>${esc(item.reason)}</p>${areas}<p class="source-evidence">Termos são pistas. Aderência, capacidade de atendimento e oportunidade aberta dependem de confirmação documental. Nenhuma nota ou corte de pontuação foi aplicado.</p></div></div></section><section class="detail-block" id="sources"><h3>Fontes e documentos</h3><p>${safeLink(item.officialUrl, 'Página do registro no PNCP')}</p><p>${safeLink(item.originUrl, 'Sistema de origem')}</p><p>${safeLink(item.processUrl, 'Processo eletrônico')}</p>${documentDetails(item)}<p>Base: ${esc(item.database)} · Coletado em: ${esc(item.collected)} · Atualização informada pelo PNCP: ${esc(item.updated || 'Não informada')}.</p><p>O prazo e a situação acima refletem a coleta. Confirme a situação atual na fonte oficial.</p></section>`;
   }
   async function showDetails(id, sourceFocus, opener) {
     const request = ++state.detailRequest;

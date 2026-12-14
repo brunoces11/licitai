@@ -84,6 +84,7 @@ def initialize(db):
             embedding_status TEXT NOT NULL DEFAULT 'disabled', llm_status TEXT NOT NULL DEFAULT 'disabled',
             llm_classification TEXT, llm_score REAL, llm_summary TEXT, llm_result_json TEXT,
             prompt_hash TEXT, embedding_model TEXT, llm_model TEXT,
+            documents_hash TEXT NOT NULL DEFAULT '',
             analyzed_at TEXT, processed_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS import_state (
@@ -104,11 +105,13 @@ def initialize(db):
             record_id INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
             model TEXT NOT NULL, dimensions INTEGER NOT NULL, content_hash TEXT NOT NULL,
             profile_hash TEXT NOT NULL DEFAULT '',
+            documents_hash TEXT NOT NULL DEFAULT '',
             embedding BLOB NOT NULL, created_at TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS documents (
             id INTEGER PRIMARY KEY, record_id INTEGER NOT NULL REFERENCES records(id) ON DELETE CASCADE,
-            pncp_document_id TEXT, file_name TEXT, source_url TEXT, content_hash TEXT,
+            pncp_document_id TEXT, file_name TEXT, source_url TEXT, document_type TEXT NOT NULL DEFAULT '',
+            published_at TEXT NOT NULL DEFAULT '', content_hash TEXT,
             extract_status TEXT NOT NULL DEFAULT 'pending', text_content TEXT, updated_at TEXT NOT NULL,
             UNIQUE(record_id, pncp_document_id)
         );
@@ -213,6 +216,7 @@ class Catalog:
         migrations = {
             'collected_at': "ALTER TABLE records ADD COLUMN collected_at TEXT NOT NULL DEFAULT ''",
             'llm_classification': 'ALTER TABLE records ADD COLUMN llm_classification TEXT',
+            'documents_hash': "ALTER TABLE records ADD COLUMN documents_hash TEXT NOT NULL DEFAULT ''",
         }
         for name, statement in migrations.items():
             if name not in columns:
@@ -220,6 +224,13 @@ class Catalog:
         vector_columns = {row['name'] for row in db.execute('PRAGMA table_info(vector_embeddings)')}
         if 'profile_hash' not in vector_columns:
             db.execute("ALTER TABLE vector_embeddings ADD COLUMN profile_hash TEXT NOT NULL DEFAULT ''")
+        if 'documents_hash' not in vector_columns:
+            db.execute("ALTER TABLE vector_embeddings ADD COLUMN documents_hash TEXT NOT NULL DEFAULT ''")
+        document_columns = {row['name'] for row in db.execute('PRAGMA table_info(documents)')}
+        if 'document_type' not in document_columns:
+            db.execute("ALTER TABLE documents ADD COLUMN document_type TEXT NOT NULL DEFAULT ''")
+        if 'published_at' not in document_columns:
+            db.execute("ALTER TABLE documents ADD COLUMN published_at TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def read(self):
@@ -249,7 +260,8 @@ class Catalog:
                                       (row['numero_controle'],)).fetchone()
                 if existing and existing['source_rank'] > rank:
                     continue
-                same_input = existing and existing['content_hash'] == content_hash and existing['profile_hash'] == profile_hash
+                same_content = existing and existing['content_hash'] == content_hash
+                same_input = same_content and existing['profile_hash'] == profile_hash
                 if same_input and existing['source_rank'] == rank:
                     continue
                 if existing and not same_input:
@@ -258,6 +270,8 @@ class Catalog:
                     if self.vector_available:
                         db.execute('DELETE FROM vec_records WHERE rowid=?', (existing['id'],))
                     db.execute('DELETE FROM vector_embeddings WHERE record_id=?', (existing['id'],))
+                if existing and not same_content:
+                    db.execute('DELETE FROM documents WHERE record_id=?', (existing['id'],))
                 import unicodedata
                 search_value = ' '.join(str(value or '') for value in (
                     row['numero_controle'], obj, complement,
@@ -268,6 +282,8 @@ class Catalog:
                                       if not unicodedata.combining(ch))
                 # Mudanças de origem sem mudança de conteúdo não invalidam o trabalho já persistido.
                 preserved = existing if same_input else None
+                preserved_documents = existing if same_content else None
+                documents_hash = preserved_documents['documents_hash'] if preserved_documents else ''
                 embedding_status = preserved['embedding_status'] if preserved else 'disabled'
                 llm_status = preserved['llm_status'] if preserved else 'disabled'
                 llm_classification = preserved['llm_classification'] if preserved else None
@@ -282,8 +298,8 @@ class Catalog:
                     numero_controle,data_publicacao,data_atualizacao,modalidade,objeto,complemento,search_text,collected_at,uf,orgao,municipio,
                     valor,prazo,situacao,modalidade_nome,dados_json,source_db,source_rank,content_hash,profile_hash,
                     base_status,relevant_status,areas_json,reason,embedding_status,llm_status,llm_classification,llm_score,llm_summary,
-                    llm_result_json,prompt_hash,embedding_model,llm_model,analyzed_at,processed_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    llm_result_json,prompt_hash,embedding_model,llm_model,documents_hash,analyzed_at,processed_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(numero_controle) DO UPDATE SET
                     data_publicacao=excluded.data_publicacao,data_atualizacao=excluded.data_atualizacao,
                     modalidade=excluded.modalidade,objeto=excluded.objeto,complemento=excluded.complemento,
@@ -298,6 +314,7 @@ class Catalog:
                     llm_score=excluded.llm_score,llm_summary=excluded.llm_summary,
                     llm_result_json=excluded.llm_result_json,prompt_hash=excluded.prompt_hash,
                     embedding_model=excluded.embedding_model,llm_model=excluded.llm_model,
+                    documents_hash=excluded.documents_hash,
                     analyzed_at=excluded.analyzed_at,processed_at=excluded.processed_at''', (
                     row['numero_controle'], row['data_publicacao'] or '', row['data_atualizacao'] or '', row['modalidade'],
                     obj, complement, search_text, row['coletado_em'] or '', (raw.get('unidadeOrgao') or {}).get('ufSigla') or '',
@@ -307,7 +324,7 @@ class Catalog:
                     raw.get('modalidadeNome') or '', raw_text, source_name, rank, content_hash, profile_hash,
                     'included', analysis['status'], canonical_json(analysis['areas']), analysis['reason'],
                     embedding_status, llm_status, llm_classification, llm_score, llm_summary, llm_result,
-                    prompt_hash, embedding_model, llm_model, analyzed_at, utc_now()))
+                    prompt_hash, embedding_model, llm_model, documents_hash, analyzed_at, utc_now()))
                 count += 1
         return count
 
@@ -435,24 +452,87 @@ class Catalog:
                 WHERE llm_status='completed' ''', (threshold,))
         return self.configuration()
 
-    def store_embedding(self, record_id, model, content_hash, profile_hash, vector):
+    def store_documents(self, record_id, content_hash, documents):
+        """Persiste metadados e texto dos anexos sem guardar o arquivo binário."""
+        normalized = []
+        for item in documents:
+            if not isinstance(item, dict) or not item.get('pncp_document_id'):
+                continue
+            status = item.get('extract_status')
+            if status not in {'not_selected', 'extracted', 'truncated', 'no_text', 'encrypted',
+                              'unsupported', 'invalid', 'parse_error', 'too_large', 'unavailable'}:
+                raise ValueError('Estado de extração de documento inválido.')
+            text = item.get('text_content') or ''
+            if not isinstance(text, str):
+                raise ValueError('Texto de documento inválido.')
+            normalized.append({
+                'pncp_document_id': str(item['pncp_document_id'])[:40],
+                'file_name': str(item.get('file_name') or '')[:250],
+                'source_url': str(item.get('source_url') or '')[:500],
+                'document_type': str(item.get('document_type') or '')[:120],
+                'published_at': str(item.get('published_at') or '')[:40],
+                'content_hash': str(item.get('content_hash') or '')[:64],
+                'extract_status': status, 'text_content': text[:12_000],
+            })
+        normalized.sort(key=lambda item: item['pncp_document_id'])
+        documents_hash = digest(canonical_json([
+            [item['pncp_document_id'], item['file_name'], item['document_type'], item['published_at'],
+             item['content_hash'], item['extract_status'], digest(item['text_content'])]
+            for item in normalized]))
+        with connect(self.path) as db:
+            row = db.execute('SELECT id,content_hash,documents_hash FROM records WHERE numero_controle=?', (record_id,)).fetchone()
+            if not row or row['content_hash'] != content_hash:
+                raise RuntimeError('O registro mudou durante a extração; os anexos antigos foram descartados.')
+            if row['documents_hash'] != documents_hash:
+                if self.vector_available:
+                    db.execute('DELETE FROM vec_records WHERE rowid=?', (row['id'],))
+                db.execute('DELETE FROM vector_embeddings WHERE record_id=?', (row['id'],))
+            db.execute('DELETE FROM documents WHERE record_id=?', (row['id'],))
+            for item in normalized:
+                db.execute('''INSERT INTO documents(record_id,pncp_document_id,file_name,source_url,document_type,
+                    published_at,content_hash,extract_status,text_content,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)''',
+                    (row['id'], item['pncp_document_id'], item['file_name'], item['source_url'],
+                     item['document_type'], item['published_at'], item['content_hash'], item['extract_status'],
+                     item['text_content'], utc_now()))
+            db.execute('''UPDATE records SET documents_hash=?,
+                embedding_status=CASE WHEN documents_hash<>? THEN 'pending' ELSE embedding_status END,
+                embedding_model=CASE WHEN documents_hash<>? THEN NULL ELSE embedding_model END,
+                llm_status=CASE WHEN documents_hash<>? THEN 'pending' ELSE llm_status END,
+                llm_classification=CASE WHEN documents_hash<>? THEN NULL ELSE llm_classification END,
+                llm_score=CASE WHEN documents_hash<>? THEN NULL ELSE llm_score END,
+                llm_summary=CASE WHEN documents_hash<>? THEN NULL ELSE llm_summary END,
+                llm_result_json=CASE WHEN documents_hash<>? THEN NULL ELSE llm_result_json END,
+                prompt_hash=CASE WHEN documents_hash<>? THEN NULL ELSE prompt_hash END,
+                llm_model=CASE WHEN documents_hash<>? THEN NULL ELSE llm_model END,
+                analyzed_at=CASE WHEN documents_hash<>? THEN NULL ELSE analyzed_at END
+                WHERE id=? AND content_hash=?''',
+                (documents_hash, documents_hash, documents_hash, documents_hash, documents_hash,
+                 documents_hash, documents_hash, documents_hash, documents_hash, documents_hash,
+                 documents_hash, row['id'], content_hash))
+        return documents_hash
+
+    def store_embedding(self, record_id, model, content_hash, profile_hash, documents_hash, vector):
         if not self.vector_available:
             raise RuntimeError('Extensão sqlite-vec indisponível; embedding não foi persistido.')
         if len(vector) != self.vector_dimensions or not all(isinstance(x, (int, float)) for x in vector):
             raise ValueError('Dimensão inválida do vetor recebido.')
         blob = struct.pack(f'<{len(vector)}f', *vector)
         with connect(self.path) as db:
-            row = db.execute('SELECT id,content_hash,profile_hash FROM records WHERE numero_controle=?', (record_id,)).fetchone()
-            if not row or row['content_hash'] != content_hash or row['profile_hash'] != profile_hash:
+            row = db.execute('SELECT id,content_hash,profile_hash,documents_hash FROM records WHERE numero_controle=?', (record_id,)).fetchone()
+            if (not row or row['content_hash'] != content_hash or row['profile_hash'] != profile_hash
+                    or row['documents_hash'] != documents_hash):
                 raise RuntimeError('O registro mudou durante a indexação; o vetor antigo foi descartado.')
             rowid = row['id']
             db.execute('DELETE FROM vec_records WHERE rowid=?', (rowid,))
             db.execute('INSERT INTO vec_records(rowid,embedding) VALUES(?,?)', (rowid, blob))
-            db.execute('''INSERT INTO vector_embeddings(record_id,model,dimensions,content_hash,profile_hash,embedding,created_at)
-                VALUES(?,?,?,?,?,?,?) ON CONFLICT(record_id) DO UPDATE SET model=excluded.model,
+            db.execute('''INSERT INTO vector_embeddings(record_id,model,dimensions,content_hash,profile_hash,
+                documents_hash,embedding,created_at) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(record_id) DO UPDATE SET model=excluded.model,
                 dimensions=excluded.dimensions,content_hash=excluded.content_hash,profile_hash=excluded.profile_hash,
+                documents_hash=excluded.documents_hash,
                 embedding=excluded.embedding,created_at=excluded.created_at''',
-                (rowid, model, len(vector), content_hash, profile_hash, blob, utc_now()))
+                (rowid, model, len(vector), content_hash, profile_hash, documents_hash, blob, utc_now()))
             db.execute("UPDATE records SET embedding_status='embedded',embedding_model=? WHERE id=?", (model, rowid))
 
     def nearest(self, vector, limit=8):
@@ -497,12 +577,13 @@ class Catalog:
             })
         return context[:limit]
 
-    def get_embedding(self, record_id, content_hash, profile_hash, model):
+    def get_embedding(self, record_id, content_hash, profile_hash, documents_hash, model):
         with self.read() as db:
             row = db.execute('''SELECT v.embedding,v.dimensions FROM vector_embeddings v
                 JOIN records r ON r.id=v.record_id
-                WHERE r.numero_controle=? AND v.content_hash=? AND v.profile_hash=? AND v.model=?''',
-                (record_id, content_hash, profile_hash, model)).fetchone()
+                WHERE r.numero_controle=? AND v.content_hash=? AND v.profile_hash=?
+                    AND v.documents_hash=? AND v.model=?''',
+                (record_id, content_hash, profile_hash, documents_hash, model)).fetchone()
         if not row or row['dimensions'] != self.vector_dimensions:
             raise RuntimeError('Embedding atual do registro não encontrado no índice persistido.')
         return list(struct.unpack(f'<{row["dimensions"]}f', row['embedding']))
@@ -510,17 +591,39 @@ class Catalog:
     def ai_input(self, record_id):
         with self.read() as db:
             row = db.execute('''SELECT numero_controle,data_publicacao,data_atualizacao,objeto,complemento,uf,orgao,
-                municipio,valor,prazo,situacao,modalidade_nome,areas_json,reason,content_hash,profile_hash,relevant_status
+                municipio,valor,prazo,situacao,modalidade_nome,areas_json,reason,content_hash,profile_hash,
+                documents_hash,relevant_status,dados_json
                 FROM records WHERE numero_controle=?''', (record_id,)).fetchone()
         if not row:
             raise ValueError('Registro não encontrado no catálogo.')
         result = dict(row)
         result['areas'] = json.loads(result.pop('areas_json'))
+        raw = json.loads(result.pop('dados_json') or '{}')
+        from pncp_documents import reference
+        ref = reference(raw)
+        result['pncp_reference'] = {'cnpj': ref[0], 'year': ref[1], 'sequence': ref[2]} if ref else None
+        with self.read() as db:
+            documents = db.execute('''SELECT pncp_document_id,file_name,document_type,published_at,
+                extract_status,text_content FROM documents WHERE record_id=(SELECT id FROM records WHERE numero_controle=?)
+                AND extract_status<>'not_selected'
+                ORDER BY CASE extract_status WHEN 'extracted' THEN 0 WHEN 'truncated' THEN 1 ELSE 2 END,
+                pncp_document_id LIMIT 4''', (record_id,)).fetchall()
+        remaining = 18_000
+        result['documents'] = []
+        for document in documents:
+            text = document['text_content'] or ''
+            excerpt = text[:remaining]
+            remaining -= len(excerpt)
+            result['documents'].append({
+                'id': document['pncp_document_id'], 'title': document['file_name'],
+                'type': document['document_type'], 'published': document['published_at'],
+                'extraction_status': document['extract_status'], 'text': excerpt,
+            })
         if result['relevant_status'] not in ('potential', 'insufficient'):
             raise ValueError('Registro ainda não passou pela etapa determinística relevante.')
         return result
 
-    def save_ai_result(self, record_id, content_hash, profile_hash, prompt_hash, model, result):
+    def save_ai_result(self, record_id, content_hash, profile_hash, documents_hash, prompt_hash, model, result):
         if (not isinstance(result, dict) or result.get('classification') not in ('highlight', 'attention', 'exclude')
                 or type(result.get('score')) is not int or not 0 <= result['score'] <= 100
                 or not isinstance(result.get('summary'), str) or not isinstance(result.get('evidence'), list)):
@@ -532,16 +635,16 @@ class Catalog:
                           'highlight' if result['classification'] == 'highlight'
                           and result['score'] >= config['threshold'] else 'attention')
         with connect(self.path) as db:
-            current = db.execute('SELECT content_hash,profile_hash FROM records WHERE numero_controle=?', (record_id,)).fetchone()
+            current = db.execute('SELECT content_hash,profile_hash,documents_hash FROM records WHERE numero_controle=?', (record_id,)).fetchone()
             if (not current or current['content_hash'] != content_hash
-                    or current['profile_hash'] != profile_hash):
+                    or current['profile_hash'] != profile_hash or current['documents_hash'] != documents_hash):
                 raise RuntimeError('O registro ou o perfil mudou durante a análise; o resultado antigo foi descartado.')
             now = utc_now()
             db.execute('''UPDATE records SET llm_status='completed',llm_classification=?,llm_score=?,
                 llm_summary=?,llm_result_json=?,prompt_hash=?,llm_model=?,analyzed_at=?
-                WHERE numero_controle=? AND content_hash=? AND profile_hash=?''',
+                WHERE numero_controle=? AND content_hash=? AND profile_hash=? AND documents_hash=?''',
                 (classification, result['score'], result['summary'], canonical_json(result),
-                 prompt_hash, model, now, record_id, content_hash, profile_hash))
+                 prompt_hash, model, now, record_id, content_hash, profile_hash, documents_hash))
 
     def enqueue_ai_candidates(self, embedding_model, analysis_model):
         config = self.configuration()
@@ -549,17 +652,34 @@ class Catalog:
         now = utc_now()
         queued = 0
         with connect(self.path) as db:
-            candidates = db.execute('''SELECT id,numero_controle,content_hash,profile_hash,embedding_status,llm_status,
-                    prompt_hash,embedding_model,llm_model
+            candidates = db.execute('''SELECT id,numero_controle,content_hash,profile_hash,documents_hash,
+                    embedding_status,llm_status,prompt_hash,embedding_model,llm_model
                 FROM records WHERE relevant_status IN ('potential','insufficient')
                 AND (llm_status<>'completed' OR coalesce(prompt_hash,'')<>? OR coalesce(llm_model,'')<>?)
                 ORDER BY data_publicacao DESC LIMIT 500''', (prompt_hash, analysis_model)).fetchall()
             for row in candidates:
-                if row['embedding_status'] != 'embedded' or row['embedding_model'] != embedding_model:
-                    key = digest(canonical_json([row['content_hash'], row['profile_hash'], embedding_model]))
+                document_key = digest(canonical_json([row['content_hash'], 'pncp-documents-v1']))
+                document_job = db.execute("SELECT status FROM ai_jobs WHERE record_id=? AND kind='documents' AND input_hash=?",
+                                          (row['id'], document_key)).fetchone()
+                if not document_job:
+                    cursor = db.execute('''INSERT OR IGNORE INTO ai_jobs(record_id,kind,input_hash,status,created_at,updated_at)
+                        VALUES(?,'documents',?,'pending',?,?)''', (row['id'], document_key, now, now))
+                    queued += cursor.rowcount
+                    continue
+                if document_job['status'] in ('pending', 'running'):
+                    continue
+
+                vector = db.execute('SELECT model,documents_hash FROM vector_embeddings WHERE record_id=?',
+                                     (row['id'],)).fetchone()
+                if (row['embedding_status'] != 'embedded' or row['embedding_model'] != embedding_model
+                        or not vector or vector['model'] != embedding_model
+                        or vector['documents_hash'] != row['documents_hash']):
+                    key = digest(canonical_json([row['content_hash'], row['profile_hash'],
+                                                 row['documents_hash'], embedding_model]))
                     kind, input_hash = 'embedding', key
                 else:
-                    input_hash = digest(canonical_json([row['content_hash'], row['profile_hash'], prompt_hash, analysis_model]))
+                    input_hash = digest(canonical_json([row['content_hash'], row['profile_hash'],
+                                                        prompt_hash, row['documents_hash'], analysis_model]))
                     kind = 'analysis'
                 cursor = db.execute('''INSERT OR IGNORE INTO ai_jobs(record_id,kind,input_hash,status,created_at,updated_at)
                     VALUES(?,?,?,'pending',?,?)''', (row['id'], kind, input_hash, now, now))
@@ -573,10 +693,11 @@ class Catalog:
 
     def next_ai_job(self):
         with connect(self.path) as db:
-            row = db.execute('''SELECT j.*,r.numero_controle,r.content_hash,r.profile_hash,r.relevant_status
+            row = db.execute('''SELECT j.*,r.numero_controle,r.content_hash,r.profile_hash,r.documents_hash,r.relevant_status
                 FROM ai_jobs j JOIN records r ON r.id=j.record_id
                 WHERE j.status='pending' AND (j.next_attempt_at IS NULL OR j.next_attempt_at<=?)
-                ORDER BY CASE j.kind WHEN 'embedding' THEN 0 ELSE 1 END,j.id LIMIT 1''', (utc_now(),)).fetchone()
+                ORDER BY CASE j.kind WHEN 'documents' THEN 0 WHEN 'embedding' THEN 1 ELSE 2 END,j.id LIMIT 1''',
+                (utc_now(),)).fetchone()
             if not row:
                 return None
             db.execute("UPDATE ai_jobs SET status='running',updated_at=? WHERE id=? AND status='pending'", (utc_now(), row['id']))
@@ -691,7 +812,20 @@ class Catalog:
     def record(self, key, paths):
         with self.read() as db:
             row = db.execute('SELECT * FROM records WHERE numero_controle=?', (key,)).fetchone()
-            return self.present(row, paths) if row else None
+            if not row:
+                return None
+            result = self.present(row, paths)
+            documents = db.execute('''SELECT pncp_document_id,file_name,source_url,document_type,published_at,
+                    extract_status,text_content FROM documents WHERE record_id=?
+                    ORDER BY CASE extract_status WHEN 'extracted' THEN 0 WHEN 'truncated' THEN 1 ELSE 2 END,
+                    pncp_document_id''', (row['id'],)).fetchall()
+            result['documents'] = [dict(document) for document in documents]
+            key_hash = digest(canonical_json([row['content_hash'], 'pncp-documents-v1']))
+            job = db.execute("SELECT status FROM ai_jobs WHERE record_id=? AND kind='documents' AND input_hash=?",
+                             (row['id'], key_hash)).fetchone()
+            result['documentsStatus'] = (('empty' if not documents else 'completed') if job and job['status'] == 'completed'
+                                         else job['status'] if job else 'not_started')
+            return result
 
     @staticmethod
     def present(row, paths):
@@ -849,18 +983,33 @@ class PipelineWorker:
             record = self.catalog.ai_input(job['numero_controle'])
             config = self.catalog.configuration()
             prompt_hash = digest(config['prompt'])
+            if job['kind'] == 'documents':
+                expected = digest(canonical_json([job['content_hash'], 'pncp-documents-v1']))
+                if expected != job['input_hash']:
+                    self.catalog.finish_ai_job(job['id'], status='obsolete')
+                    return True
+                from pncp_documents import collect
+                ref = record.get('pncp_reference')
+                raw = ({'orgaoEntidade': {'cnpj': ref['cnpj']}, 'anoCompra': ref['year'],
+                        'sequencialCompra': ref['sequence']} if ref else {})
+                documents = collect(raw)
+                self.catalog.store_documents(job['numero_controle'], job['content_hash'], documents)
+                self.catalog.finish_ai_job(job['id'])
+                return True
             if job['kind'] == 'embedding':
-                expected = digest(canonical_json([job['content_hash'], job['profile_hash'], self.ai_provider.embedding_model]))
+                expected = digest(canonical_json([job['content_hash'], job['profile_hash'],
+                                                   job['documents_hash'], self.ai_provider.embedding_model]))
                 if expected != job['input_hash']:
                     self.catalog.finish_ai_job(job['id'], status='obsolete')
                     return True
                 terms = '; '.join(area.get('evidence', '') for area in record['areas'])
-                text = '\n'.join(value for value in (record['objeto'], record['complemento'], terms) if value)
+                doc_text = '\n'.join(f"{doc['title']}\n{doc['text']}" for doc in record['documents'] if doc['text'])
+                text = '\n'.join(value for value in (record['objeto'], record['complemento'], terms, doc_text) if value)[:18_000]
                 model, vector = self.ai_provider.embed(text)
                 self.catalog.store_embedding(job['numero_controle'], model, job['content_hash'],
-                                             job['profile_hash'], vector)
+                                             job['profile_hash'], job['documents_hash'], vector)
                 analysis_hash = digest(canonical_json([job['content_hash'], job['profile_hash'], prompt_hash,
-                                                       self.ai_provider.analysis_model]))
+                                                       job['documents_hash'], self.ai_provider.analysis_model]))
                 with connect(self.catalog.path) as db:
                     db.execute('''INSERT OR IGNORE INTO ai_jobs(record_id,kind,input_hash,status,created_at,updated_at)
                         VALUES(?,'analysis',?,'pending',?,?)''', (job['record_id'], analysis_hash, utc_now(), utc_now()))
@@ -869,19 +1018,22 @@ class PipelineWorker:
                 return True
             if job['kind'] == 'analysis':
                 expected = digest(canonical_json([job['content_hash'], job['profile_hash'], prompt_hash,
-                                                   self.ai_provider.analysis_model]))
+                                                   job['documents_hash'], self.ai_provider.analysis_model]))
                 if expected != job['input_hash']:
                     self.catalog.finish_ai_job(job['id'], status='obsolete')
                     return True
                 vector = self.catalog.get_embedding(job['numero_controle'], job['content_hash'],
-                                                    job['profile_hash'], self.ai_provider.embedding_model)
+                                                    job['profile_hash'], job['documents_hash'],
+                                                    self.ai_provider.embedding_model)
                 context = self.catalog.retrieve_context(job['record_id'], vector)
                 record['similar_records'] = context
+                record.pop('pncp_reference', None)
                 result = self.ai_provider.analyze(config['prompt'], record)
                 result['retrieved_records'] = [
                     {'id': item['id'], 'distance': item['distance']} for item in context]
                 self.catalog.save_ai_result(job['numero_controle'], job['content_hash'], job['profile_hash'],
-                                            prompt_hash, self.ai_provider.analysis_model, result)
+                                            job['documents_hash'], prompt_hash,
+                                            self.ai_provider.analysis_model, result)
                 self.catalog.finish_ai_job(job['id'])
                 return True
             self.catalog.finish_ai_job(job['id'], status='obsolete')
