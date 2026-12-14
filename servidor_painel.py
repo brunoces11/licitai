@@ -4,6 +4,7 @@ import argparse
 from collections import OrderedDict
 from contextlib import contextmanager
 import datetime as dt
+import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -15,6 +16,7 @@ import unicodedata
 from urllib.parse import parse_qs, urlsplit
 
 import coletor_pncp as collector
+from funil_pncp import Catalog, PipelineWorker
 
 
 ROOT = Path(__file__).resolve().parent
@@ -23,6 +25,7 @@ STATES = 'AC AL AP AM BA CE DF ES GO MA MT MS MG PA PB PR PE PI RJ RN RS RO RR S
 COLLECTOR_FIRST_DAY = dt.date(2026, 11, 21)
 COLLECTOR_DATABASE = ROOT / 'pncp_recentes.sqlite3'
 COLLECTOR_LOG = ROOT / 'coletor_pncp_recentes.log'
+FUNNEL_DATABASE = ROOT / 'pncp_funil.sqlite3'
 LOG = logging.getLogger('painel.coletor')
 
 
@@ -36,6 +39,7 @@ class Profile:
 
     def __init__(self, path):
         text = path.read_text(encoding='utf-8-sig')
+        self.fingerprint = hashlib.sha256(text.encode('utf-8')).hexdigest()
         pattern = r'(?m)^(\d{2})\. (.+?) \| Peso de relevância: (\d+)%\s*\n(.*?)(?=^\d{2}\. |^CONFERÊNCIA E USO DOS PESOS)'
         self.categories = []
         self.trie = {}
@@ -109,9 +113,11 @@ class Profile:
 
 
 class Repository:
-    def __init__(self, root=ROOT, databases=DATABASES):
+    def __init__(self, root=ROOT, databases=DATABASES, catalog=None, pipeline_status=None):
         self.root = Path(root)
         self.paths = [self.root / name for name in databases]
+        self.catalog = catalog
+        self.pipeline_status = pipeline_status or (lambda: {'state': 'offline', 'message': 'Funil não iniciado.'})
         self.cache = OrderedDict()
         self.lock = threading.Lock()
 
@@ -163,6 +169,14 @@ class Repository:
             raise RuntimeError('Perfil indisponível ou inválido. Busca por áreas suspensa.') from error
 
     def bootstrap(self):
+        if self.catalog:
+            profile_error = None
+            try:
+                categories = self.profile().categories
+            except RuntimeError as error:
+                categories = []
+                profile_error = str(error)
+            return self.catalog.bootstrap(categories, STATES, self.pipeline_status(), profile_error, self.paths)
         key = ('bootstrap', self.fingerprint())
         with self.lock:
             if key in self.cache:
@@ -260,6 +274,14 @@ class Repository:
         return ' WHERE ' + ' AND '.join(clauses), params
 
     def days(self, args):
+        if self.catalog:
+            if args.get('uf') and args['uf'] not in STATES:
+                raise ValueError('UF inválida.')
+            result = self.catalog.days(args)
+            key = (self.fingerprint(), tuple(sorted(args.items())))
+            with self.lock:
+                self.cache[key] = result
+            return result
         key = (self.fingerprint(), tuple(sorted(args.items())))
         with self.lock:
             if key in self.cache:
@@ -280,6 +302,10 @@ class Repository:
         return result
 
     def records(self, args):
+        if self.catalog:
+            if args.get('uf') and args['uf'] not in STATES:
+                raise ValueError('UF inválida.')
+            return self.catalog.records(args, self.paths)
         try:
             limit, offset = int(args.get('limit', '20')), int(args.get('offset', '0'))
         except ValueError:
@@ -308,6 +334,8 @@ class Repository:
     def record(self, key):
         if not key or len(key) > 100:
             raise ValueError('Identificação inválida.')
+        if self.catalog:
+            return self.catalog.record(key, self.paths)
         with self.connection() as (db, paths):
             row = db.execute(self.unified(paths) + 'SELECT * FROM registros WHERE numero_controle=?', (key,)).fetchone()
             if not row:
@@ -383,6 +411,11 @@ class Handler(SimpleHTTPRequestHandler):
             elif url.path == '/api/collector':
                 result = self.supervisor.status() if self.supervisor else {
                     'state': 'offline', 'message': 'Supervisão do coletor indisponível.'}
+            elif url.path == '/api/pipeline':
+                result = self.repository.pipeline_status()
+            elif url.path == '/api/funnel-config':
+                result = self.repository.catalog.configuration() if self.repository.catalog else {
+                    'prompt': '', 'threshold': 80, 'aiEnabled': False}
             else:
                 self.json_response({'error': 'Rota não encontrada.'}, 404)
                 return
@@ -397,13 +430,28 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
-        if url.path not in {'/api/collector/pause', '/api/collector/resume'}:
+        if url.path not in {'/api/collector/pause', '/api/collector/resume', '/api/funnel-config'}:
             self.json_response({'error': 'Rota não encontrada.'}, 404)
             return
         origin = self.headers.get('Origin')
         allowed_origin = f'http://{self.headers.get("Host", "")}'
         if origin and origin != allowed_origin:
             self.json_response({'error': 'Origem não autorizada.'}, 403)
+            return
+        if url.path == '/api/funnel-config':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                if length < 1 or length > 12000:
+                    raise ValueError('Tamanho de configuração inválido.')
+                body = json.loads(self.rfile.read(length))
+                if not isinstance(body, dict):
+                    raise ValueError('Configuração inválida.')
+                result = self.repository.catalog.save_configuration(body.get('prompt'), body.get('threshold'))
+                self.json_response(result)
+            except (ValueError, json.JSONDecodeError) as error:
+                self.json_response({'error': str(error)}, 400)
+            except RuntimeError as error:
+                self.json_response({'error': str(error)}, 503)
             return
         if not self.supervisor:
             self.json_response({'error': 'Supervisão do coletor indisponível.'}, 503)
@@ -568,7 +616,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--porta', type=int, default=8000)
     args = parser.parse_args()
-    Handler.repository = Repository()
+    catalog = Catalog(FUNNEL_DATABASE)
+    pipeline = PipelineWorker(catalog, [ROOT / name for name in DATABASES],
+                              lambda: Repository().profile())
+    Handler.repository = Repository(catalog=catalog, pipeline_status=pipeline.status)
     supervisor = CollectorSupervisor()
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s',
@@ -579,12 +630,14 @@ def main():
         Handler.supervisor = supervisor
         print(f'Painel: http://127.0.0.1:{args.porta}/ — coletor supervisionado ativo', flush=True)
         try:
+            pipeline.start()
             supervisor.start()
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             supervisor.stop()
+            pipeline.stop()
 
 
 if __name__ == '__main__':

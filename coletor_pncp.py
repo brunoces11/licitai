@@ -62,6 +62,11 @@ def connect(path):
             data_atualizacao TEXT, modalidade INTEGER, objeto TEXT,
             dados_json TEXT NOT NULL, coletado_em TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS contratacoes_publicacao ON contratacoes(data_publicacao DESC, numero_controle);
+        CREATE TABLE IF NOT EXISTS analysis_outbox (
+            numero_controle TEXT PRIMARY KEY, content_hash TEXT NOT NULL, queued_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS analysis_outbox_queue ON analysis_outbox(queued_at, numero_controle);
         CREATE TABLE IF NOT EXISTS tarefas (
             dia TEXT NOT NULL, modalidade INTEGER NOT NULL, concluida INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (dia, modalidade)
@@ -223,11 +228,16 @@ def save_page(db, round_id, page, count, pages, records):
             raw = canonical(record)
             key = record['numeroControlePNCP']
             digest = hashlib.sha256(raw.encode('utf-8')).hexdigest()
-            db.execute('''INSERT INTO contratacoes VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(numero_controle) DO UPDATE SET data_publicacao=excluded.data_publicacao,
-                data_atualizacao=excluded.data_atualizacao, modalidade=excluded.modalidade,
-                objeto=excluded.objeto, dados_json=excluded.dados_json, coletado_em=excluded.coletado_em''',
-                (key, record.get('dataPublicacaoPncp'), record.get('dataAtualizacao'), record.get('modalidadeId'), record.get('objetoCompra'), raw, utc_now()))
+            previous = db.execute('SELECT dados_json FROM contratacoes WHERE numero_controle=?', (key,)).fetchone()
+            if not previous or previous['dados_json'] != raw:
+                db.execute('''INSERT INTO contratacoes VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(numero_controle) DO UPDATE SET data_publicacao=excluded.data_publicacao,
+                    data_atualizacao=excluded.data_atualizacao, modalidade=excluded.modalidade,
+                    objeto=excluded.objeto, dados_json=excluded.dados_json, coletado_em=excluded.coletado_em''',
+                    (key, record.get('dataPublicacaoPncp'), record.get('dataAtualizacao'), record.get('modalidadeId'), record.get('objetoCompra'), raw, utc_now()))
+                db.execute('''INSERT INTO analysis_outbox(numero_controle,content_hash,queued_at) VALUES(?,?,?)
+                    ON CONFLICT(numero_controle) DO UPDATE SET content_hash=excluded.content_hash,queued_at=excluded.queued_at''',
+                    (key, digest, utc_now()))
             # Duplicação entre páginas indica paginação instável, portanto invalida a rodada.
             db.execute('INSERT INTO observacoes VALUES (?, ?, ?)', (round_id, key, digest))
         db.execute('INSERT INTO paginas VALUES (?, ?, ?, ?)', (round_id, page, len(records), utc_now()))

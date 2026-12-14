@@ -11,8 +11,8 @@
   const icon = (name) => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const labels = { potential: 'Sinal textual', insufficient: 'Revisar contexto', pending: 'Não analisada' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
-  const routeTitles = { radar: 'Radar diário', opportunities: 'Publicações', highlights: 'Em destaque', alerts: 'Em alerta' };
-  const state = { meta: null, filter: null, route: 'radar', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0 };
+  const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), outcomeStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
@@ -27,7 +27,7 @@
     return value;
   }
   const errorText = (error) => esc(error.message || 'Falha na consulta. Tente novamente.');
-  const currentParams = () => ({ ...state.filter, view: state.route === 'highlights' ? 'direct' : state.route === 'alerts' ? 'selected' : state.filter.view });
+  const currentParams = () => ({ ...state.filter, stage: state.stage });
 
   function prepareInterface() {
     $('.intro-date span').textContent = 'Consultando as bases…';
@@ -41,15 +41,11 @@
     $('.dialog-head .overline').textContent = 'PUBLICAÇÃO DO PNCP';
     $('#query').placeholder = 'Objeto, órgão, município ou número PNCP';
     $('#query').maxLength = 200;
-    $('#filter-view').innerHTML = '<option value="all">Todas as publicações</option><option value="selected">Sinais do perfil · a validar</option>';
-    $('#filter-view').previousElementSibling.insertAdjacentHTML('beforebegin', '<label for="filter-area">Área do perfil IN Groupe</label><select id="filter-area"><option value="">Todas as áreas</option></select><label for="filter-uf">UF</label><select id="filter-uf"><option value="">Todas as UFs</option></select>');
     $('#filter-panel').style.maxHeight = '80vh';
     $('#filter-panel').style.overflowY = 'auto';
     $('#filter-form .field-hint').textContent = 'Carregando cobertura das bases…';
     $('[data-preset="1"]').textContent = 'Última data';
-    const summary = $('.filter-summary');
-    summary.insertAdjacentHTML('beforeend', '<button type="button" class="text-button" id="refresh-data">Atualizar dados</button>');
-    $('#feed-title').textContent = 'Publicações';
+    $('#feed-title').textContent = 'Funil';
     $('#load-more').hidden = true;
     $('#feed-end-text').hidden = true;
     // Compatível também com a estrutura anterior, sem as rotas da sidebar.
@@ -60,8 +56,8 @@
 
   function renderMetadata(meta) {
     state.meta = meta;
-    $('.intro-date span').textContent = `Última publicação: ${shortDate(meta.last)}`;
-    $('#overview-title').textContent = `Publicações de ${human(meta.last, { day: '2-digit', month: 'long', year: 'numeric' })}`;
+    $('.intro-date span').textContent = meta.last ? `Última publicação: ${shortDate(meta.last)}` : 'Preparando catálogo local…';
+    $('#overview-title').textContent = meta.last ? `Publicações de ${human(meta.last, { day: '2-digit', month: 'long', year: 'numeric' })}` : 'Preparando catálogo local';
     $('#total-count').textContent = number.format(meta.latestTotal);
     $('#processed-count').textContent = `${number.format(meta.total)} registros únicos nas bases`;
     $('#direct-count').textContent = '—';
@@ -72,7 +68,16 @@
     $('#nav-alerts-count')?.replaceChildren(document.createTextNode('—'));
     const ranges = meta.ranges.map((r) => r.start === r.end ? shortDate(r.start) : `${shortDate(r.start)} a ${shortDate(r.end)}`).join('; ');
     const collected = meta.lastCollected ? new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }).format(new Date(meta.lastCollected)) : 'não informada';
-    $('#partial-note').textContent = `Datas com registros: ${ranges}. ${meta.pendingDays.length} dia(s) com tarefas de coleta pendentes. Último registro coletado em ${collected}. A triagem por termos não confirma aderência nem situação atual. ${meta.profileError || ''}`;
+    $('#partial-note').textContent = meta.total
+      ? `Datas indexadas: ${ranges}. ${meta.pendingDays.length} base(s) ainda em importação. Atualizado em ${collected}. A triagem textual é exploratória e não confirma aderência nem situação atual.`
+      : 'O catálogo local está sendo preparado em segundo plano; a tela exibirá os registros conforme os lotes forem persistidos.';
+    if (meta.profileError) $('#partial-note').textContent += ` ${meta.profileError}`;
+    const pipeline = meta.pipeline || {};
+    $('#pipeline-note').textContent = pipeline.state === 'importing'
+      ? `Indexação local em andamento · ${number.format(pipeline.imported || 0)} registros processados. A navegação e as consultas não acionam IA.`
+      : pipeline.state === 'error' ? `Falha na indexação local: ${pipeline.last_error || 'tentaremos novamente automaticamente.'}`
+      : meta.total ? 'Catálogo local persistido · filtros e triagem carregados sem reprocessar os registros ao abrir.'
+      : pipeline.message || 'Aguardando importação das bases locais.';
     const max = Math.max(...meta.week.map((day) => day.total), 1);
     $('#chart').innerHTML = meta.week.map((day) => {
       const coverage = day.coverage === 'complete' ? 'coleta marcada como concluída' : day.coverage === 'partial' ? 'coleta parcial' : 'cobertura não confirmada';
@@ -81,19 +86,31 @@
     }).join('');
     $('#filter-area').innerHTML = '<option value="">Todas as áreas</option>' + meta.categories.map((c) => `<option value="${c.id}">${esc(c.title)} · ${c.weight}%</option>`).join('');
     $('#filter-area').disabled = !meta.categories.length;
-    $('#filter-view option[value="selected"]').disabled = !meta.categories.length;
     $('#filter-uf').innerHTML = '<option value="">Todas as UFs</option>' + meta.states.map((uf) => `<option>${esc(uf)}</option>`).join('');
-    for (const id of ['date-start', 'date-end']) { $(`#${id}`).min = meta.first; $(`#${id}`).max = meta.last; }
-    $('#filter-form .field-hint').textContent = `Bases entre ${shortDate(meta.first)} e ${shortDate(meta.last)}, com lacunas. Áreas buscam termos no objeto e na informação complementar; anexos ainda não analisados.`;
+    for (const id of ['date-start', 'date-end']) {
+      $(`#${id}`).min = meta.first || ''; $(`#${id}`).max = meta.last || '';
+    }
+    $('#filter-form .field-hint').textContent = meta.first && meta.last
+      ? `Bases locais entre ${shortDate(meta.first)} e ${shortDate(meta.last)}. Áreas são sinais do objeto e da informação complementar.`
+      : 'Aguarde a indexação inicial das bases locais.';
   }
 
   async function renderCandidateCount(meta) {
-    if (meta.profileError) { $('#attention-count').textContent = '—'; return; }
+    if (meta.profileError) { $('#attention-count').textContent = '—'; $('#direct-count').textContent = '—'; return; }
     try {
-      const result = await api('days', { start: meta.last, end: meta.last, view: 'selected' });
+      const [result, highlights] = await Promise.all([
+        api('days', { start: meta.last, end: meta.last, stage: 'relevant' }),
+        meta.pipeline?.ai_enabled
+          ? api('days', { start: meta.last, end: meta.last, stage: 'highlight', classification: 'highlight' })
+          : Promise.resolve(null)
+      ]);
       if (state.meta !== meta) return;
       $('#attention-count').textContent = number.format(result.total);
-    } catch { if (state.meta === meta) $('#attention-count').textContent = '—'; }
+      $('#direct-count').textContent = highlights ? number.format(highlights.total) : '—';
+      $('#direct-percent').textContent = highlights ? '' : 'IA desativada';
+    } catch {
+      if (state.meta === meta) { $('#attention-count').textContent = '—'; $('#direct-count').textContent = '—'; }
+    }
   }
 
   let collectorPollBusy = false;
@@ -126,110 +143,55 @@
       collectorPollBusy = false;
     }
   }
+  let pipelinePollBusy = false, pipelineRefreshAt = 0;
+  async function pollPipelineStatus() {
+    if (pipelinePollBusy) return;
+    pipelinePollBusy = true;
+    try {
+      const status = await api('pipeline');
+      if (state.meta) {
+        const previous = state.meta.pipeline?.imported || 0;
+        if (status.imported !== previous && Date.now() - pipelineRefreshAt > 15000) {
+          pipelineRefreshAt = Date.now(); await start();
+        } else if (status.state === 'error') {
+          $('#pipeline-note').textContent = `Falha na indexação local: ${status.last_error || 'nova tentativa programada.'}`;
+        }
+      }
+    } catch { /* O endpoint do pipeline pode ainda estar iniciando. */ }
+    finally { pipelinePollBusy = false; }
+  }
 
   function populateForm() {
     if (!state.filter) return;
     $('#query').value = state.filter.query;
     $('#date-start').value = state.filter.start;
     $('#date-end').value = state.filter.end;
-    $('#filter-view').value = state.route === 'alerts' ? 'selected' : state.filter.view;
+    $('#filter-view').value = 'all';
     $('#filter-area').value = state.filter.area;
     $('#filter-uf').value = state.filter.uf;
     $('#filter-error').textContent = '';
   }
+  function routeFromHash() { return Object.keys(routes).find((route) => routes[route] === location.hash) || 'radar'; }
   function dayState(date) {
-    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null, layer: 'all', previewRules: {}, previewHelp: null });
+    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null });
     return state.dayStates.get(date);
-  }
-  const layers = [
-    { id: 'all', label: 'Todas as publicações' },
-    { id: 'base', label: 'Filtro base', description: 'Uma seleção ampla para encontrar possíveis conexões com o perfil.', rules: [
-      ['profile', 'Áreas do perfil', 'Buscar sinais nas 30 áreas de interesse.'],
-      ['scope', 'Objeto e itens', 'Considerar objeto, informações complementares e itens disponíveis.'],
-      ['unrelated', 'Fora do escopo', 'Afastar objetos claramente sem relação, sem descarte por palavra isolada.'],
-      ['uncertain', 'Dados insuficientes', 'Manter registros genéricos ou incompletos como pendentes.']
-    ], examples: ['identity', 'certificates', 'integration', 'pending'] },
-    { id: 'advanced', label: 'Filtro avançado', description: 'Contexto e materialidade para refinar os candidatos.', rules: [
-      ['delivery', 'Entrega contratada', 'Diferenciar solução contratada de exigência feita ao fornecedor.'],
-      ['context', 'Contexto funcional', 'Exigir vínculo com o perfil para termos genéricos como segurança ou API.'],
-      ['exclusions', 'Exclusões do perfil', 'Sinalizar ponto facial, catraca simples e hardware genérico isolados; considerar exceções documentadas.'],
-      ['value', 'Valor de referência', 'Priorizar a partir de R$ 50 mil, sem descarte automático abaixo desse valor.'],
-      ['exceptions', 'Exceções e lacunas', 'Preservar valor ausente, temas prioritários e projetos menores estratégicos.'],
-      ['parts', 'Itens e lotes', 'Considerar uma parcela pertinente de uma contratação ampla.']
-    ], examples: ['identity', 'certificates', 'integration'] },
-    { id: 'relevant', label: 'Relevantes', description: 'Candidatos com correspondência consistente para análise.', rules: [
-      ['fit', 'Correspondência ao perfil', 'Identificar a área aplicável e a função relacionada à entrega.'],
-      ['evidence', 'Evidência disponível', 'Relacionar a seleção ao objeto, item ou trecho disponível.'],
-      ['weight', 'Prioridade da área', 'Exibir o peso da categoria separadamente da aderência.'],
-      ['pending', 'Ressalvas visíveis', 'Apontar documentação ausente e capacidade de atendimento a confirmar.'],
-      ['phase', 'Fase do processo', 'Distinguir oportunidade, planejamento e inteligência contratual.']
-    ], examples: ['identity', 'certificates'] },
-    { id: 'highlights', label: 'Destaques', description: 'Seleção prioritária com aderência sustentada por evidência.', rules: [
-      ['direct', 'Entrega central aderente', 'A contratação ou lote deve corresponder diretamente a uma área do perfil.'],
-      ['documented', 'Evidência documental', 'Exigir trecho que sustente a entrega selecionada.'],
-      ['noConflict', 'Exclusões verificadas', 'Não destacar quando houver conflito de escopo sem esclarecimento.'],
-      ['freshness', 'Situação e prazo', 'Exibir fase e prazo conhecidos; verificar a fonte antes de indicar oportunidade aberta.'],
-      ['qualification', 'Capacidade a confirmar', 'Separar aderência temática de habilitação e capacidade comercial.']
-    ], examples: ['identity'] },
-    { id: 'curation', label: 'Curadoria da IA', description: 'Um resumo para decidir o que analisar primeiro.', rules: [
-      ['highlights', 'Somente destaques', 'Gerar resumo quando houver destaques disponíveis.'],
-      ['sources', 'Evidências e fontes', 'Apresentar o motivo da seleção e a referência documental.'],
-      ['missing', 'Lacunas e próximos passos', 'Informar dados não localizados e o que precisa ser confirmado.'],
-      ['stage', 'Fase e prazo', 'Distinguir situação do processo e prazo informado.']
-    ] }
-  ];
-  const previewExamples = {
-    identity: { title: 'Plataforma de identificação biométrica', category: 'Identidade biométrica · exemplo fictício', detail: 'Objeto: implantação de solução de identificação e captura biométrica.', status: 'Aderência direta', value: 'Valor ilustrativo: R$ 2,4 mi', note: 'Trecho fictício: “implantação de plataforma de identificação biométrica”.' },
-    certificates: { title: 'Gestão do ciclo de certificados digitais', category: 'CLM · exemplo fictício', detail: 'Objeto: emissão, renovação e revogação de certificados corporativos.', status: 'Escopo a confirmar', value: 'Valor não localizado', note: 'Confirmar os requisitos e a parcela contratada nos anexos.' },
-    integration: { title: 'Integração de cadastros de identificação', category: 'Interoperabilidade · exemplo fictício', detail: 'Objeto: integração de bases utilizadas na identificação de pessoas.', status: 'Análise pendente', value: 'Valor ilustrativo: R$ 420 mil', note: 'Verificar a finalidade e os limites do lote pertinente.' },
-    pending: { title: 'Modernização de sistemas institucionais', category: 'Área a definir · exemplo fictício', detail: 'Descrição genérica; os itens podem esclarecer o escopo.', status: 'Informação insuficiente', value: 'Valor não localizado', note: 'Consultar os documentos antes de concluir.' }
-  };
-  function previewRuleEnabled(s, layer, rule) {
-    return s.previewRules[layer.id]?.[rule[0]] !== false;
-  }
-  function previewControls(day, s, selected) {
-    const controls = selected.rules.map((rule) => {
-      const enabled = previewRuleEnabled(s, selected, rule);
-      const helpId = `help-${day.date}-${selected.id}-${rule[0]}`;
-      return `<div class="criteria-cell"><div class="criteria-name"><span>${esc(rule[1])}</span><span class="criteria-help"><button type="button" class="criteria-help-button" data-preview-help="${esc(rule[0])}" aria-label="Explicação: ${esc(rule[1])}" aria-describedby="${helpId}" aria-expanded="${s.previewHelp === rule[0]}"><span aria-hidden="true">?</span></button><span id="${helpId}" role="tooltip" class="criteria-tooltip">${esc(rule[2])}</span></span></div><label class="criteria-switch"><input type="checkbox" role="switch" data-preview-rule="${esc(rule[0])}" aria-label="${esc(rule[1])}" ${enabled ? 'checked' : ''}><span class="criteria-track" aria-hidden="true"></span><span class="criteria-switch-state" aria-hidden="true">${enabled ? 'ON' : 'OFF'}</span></label></div>`;
-    }).join('');
-    return `<section class="criteria-panel" aria-label="Parâmetros de ${esc(selected.label)}"><div class="criteria-panel-head"><strong>Parâmetros</strong><span>SIMULAÇÃO</span></div><div class="criteria-grid">${controls}</div><p class="criteria-panel-note">Ajustes de prévia: não alteram os exemplos nem os dados reais.</p></section>`;
-  }
-  function previewResults(selected) {
-    if (selected.id === 'curation') return `<div class="curation-card"><div class="curation-heading"><div><span class="curation-eyebrow">RESUMO EXECUTIVO · EXEMPLO FICTÍCIO</span><h5>Uma oportunidade para analisar</h5></div><span class="preview-badge">Destaque ilustrativo</span></div><p>Uma contratação de identificação biométrica apresenta relação direta com o perfil. Verifique o escopo e a capacidade de atendimento antes de avançar.</p><div class="curation-details"><div><span>POR QUE IMPORTA</span><strong>Identificação biométrica</strong></div><div><span>EVIDÊNCIA FICTÍCIA</span><strong>Objeto: implantação de plataforma biométrica</strong></div><div><span>PRÓXIMO PASSO</span><strong>Conferir documentos e situação</strong></div></div><p class="curation-foot">Valor ilustrativo: R$ 2,4 mi · Prazo e situação: a confirmar</p></div>`;
-    const examples = selected.examples.map((key) => {
-      const item = previewExamples[key];
-      return `<article class="preview-result"><div class="preview-result-main"><span class="preview-result-category">${esc(item.category)}</span><h5>${esc(item.title)}</h5><p>${esc(item.detail)}</p><small>${esc(item.note)}</small></div><div class="preview-result-meta"><span class="preview-badge">${esc(item.status)}</span><span>${esc(item.value)}</span></div></article>`;
-    }).join('');
-    return `<div class="preview-results-heading"><strong>Publicações selecionadas</strong><span>${selected.examples.length} exemplos fictícios</span></div><div class="preview-results">${examples}</div>`;
-  }
-  function layerTabs(day, s, title) {
-    const selected = layers.find((layer) => layer.id === s.layer) || layers[0];
-    const panelId = `layer-panel-${day.date}`;
-    const tabs = layers.map((layer) => {
-      const count = layer.id === 'all' ? `<span class="layer-count" aria-label="${number.format(day.total)} publicações na seleção atual">${number.format(day.total)}</span>` : layer.examples ? `<span class="layer-count layer-count-example" aria-label="${layer.examples.length} exemplos fictícios">${layer.examples.length} <small>ex.</small></span>` : '';
-      return `<button id="layer-tab-${day.date}-${layer.id}" type="button" role="tab" aria-controls="${panelId}" aria-selected="${layer.id === selected.id}" tabindex="${layer.id === selected.id ? 0 : -1}" class="layer-tab ${layer.id === selected.id ? 'active' : ''}" data-layer="${layer.id}">${esc(layer.label)}${count}</button>`;
-    }).join('');
-    const tabsHtml = `<div class="layer-tabs" role="tablist" aria-label="Visões de ${esc(title)}">${tabs}</div><p class="layer-count-note">Total da seleção atual · “ex.” indica exemplos fictícios, não resultados reais.</p>`;
-    if (selected.id === 'all') return `<div class="all-label layer-area">${tabsHtml}</div>`;
-    return `<div class="all-label layer-area">${tabsHtml}<section id="${panelId}" class="layer-preview" role="tabpanel" aria-labelledby="layer-tab-${day.date}-${selected.id}"><div class="layer-preview-head"><div><span class="layer-preview-kicker">PROPOSTA · DADOS FICTÍCIOS</span><h4>${esc(selected.label)}</h4><p>${esc(selected.description)}</p></div></div>${previewControls(day, s, selected)}<p class="layer-preview-note">Prévia ilustrativa: os critérios e exemplos não são aplicados às publicações reais${selected.id === 'curation' ? ' e nenhuma análise de IA foi executada' : ''}.</p>${previewResults(selected)}</section></div>`;
   }
   function row(item) {
     const title = item.title.length > 190 ? item.title.slice(0, 187) + '…' : item.title;
     const category = item.areas.map((area) => area.title).join('; ') || 'Análise documental pendente';
-    return `<tr><td><button type="button" class="opportunity-name" data-detail="${esc(item.id)}">${esc(title)}</button><span class="cell-sub opportunity-reason">${esc(item.reason)}</span></td><td>${esc(item.org)}<span class="cell-sub">${esc(item.city)} · ${esc(item.uf)}</span></td><td><span class="status ${esc(item.status)}">${esc(labels[item.status])}</span><span class="cell-sub">${esc(category)}</span></td><td>${item.deadline ? esc(shortDate(item.deadline)) : 'Não informado'}<span class="cell-sub">${esc(item.situation)}</span></td><td>${item.value === null ? 'Não informado' : esc(money.format(item.value))}<span class="cell-sub">Estimado na coleta</span></td><td><button type="button" class="source-button" data-detail="${esc(item.id)}" data-source="true">PNCP</button></td></tr>`;
+    const classification = item.classification === 'highlight' ? 'Destaque' : item.classification === 'attention' ? 'Merece atenção' : labels[item.status];
+    const explanation = item.summary || item.reason;
+    return `<tr><td><button type="button" class="opportunity-name" data-detail="${esc(item.id)}">${esc(title)}</button><span class="cell-sub opportunity-reason">${esc(explanation)}</span></td><td>${esc(item.org)}<span class="cell-sub">${esc(item.city)} · ${esc(item.uf)}</span></td><td><span class="status ${esc(item.classification || item.status)}">${esc(classification)}</span><span class="cell-sub">${item.score === null ? esc(category) : `Nota ${number.format(item.score)} · ${esc(category)}`}</span></td><td>${item.deadline ? esc(shortDate(item.deadline)) : 'Não informado'}<span class="cell-sub">${esc(item.situation)}</span></td><td>${item.value === null ? 'Não informado' : esc(money.format(item.value))}<span class="cell-sub">Estimado na coleta</span></td><td><button type="button" class="source-button" data-detail="${esc(item.id)}" data-source="true">PNCP</button></td></tr>`;
   }
   function dayHtml(day) {
     const s = dayState(day.date), size = s.expanded ? 100 : 20;
     const pages = Math.max(1, Math.ceil(day.total / size));
     const from = s.items.length ? s.page * size + 1 : 0, to = s.items.length ? s.page * size + s.items.length : 0;
     const title = human(day.date, { day: '2-digit', month: 'long', year: 'numeric' });
-    const table = s.loading ? '<p class="empty-state" role="status">Carregando publicações…</p>' : s.error ? `<p class="empty-state" role="alert">${errorText(s.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>` : s.items.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Publicações de ${esc(title)}"><table class="opportunity-table"><thead><tr><th scope="col">PUBLICAÇÃO</th><th scope="col">ÓRGÃO / ENTIDADE</th><th scope="col">TRIAGEM IN GROUPE</th><th scope="col">PRAZO / SITUAÇÃO</th><th scope="col">VALOR</th><th scope="col">FONTE</th></tr></thead><tbody>${s.items.map(row).join('')}</tbody></table></div>` : '<p class="empty-state">Nenhum registro nesta página. Atualize a consulta.</p>';
+    const table = s.loading ? '<p class="empty-state" role="status">Carregando publicações…</p>' : s.error ? `<p class="empty-state" role="alert">${errorText(s.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>` : s.items.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Publicações de ${esc(title)}"><table class="opportunity-table"><thead><tr><th scope="col">PUBLICAÇÃO</th><th scope="col">ÓRGÃO / ENTIDADE</th><th scope="col">TRIAGEM IN GROUPE</th><th scope="col">PRAZO / SITUAÇÃO</th><th scope="col">VALOR</th><th scope="col">FONTE</th></tr></thead><tbody>${s.items.map(row).join('')}</tbody></table></div>` : '<p class="empty-state">Nenhum registro nesta página.</p>';
     const pagination = pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${s.page === 0 || s.loading ? 'disabled' : ''}>Anterior</button><span>Página ${s.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${s.page >= pages - 1 || s.loading ? 'disabled' : ''}>Próxima</button>` : '';
     const expand = day.total > 20 ? `<button type="button" class="day-action" data-expand ${s.loading ? 'disabled' : ''}>${s.expanded ? '20 por página' : '100 por página'}</button>` : '';
-    const currentSelection = currentParams().view === 'selected' || state.filter.area ? '<p class="layer-selection-note">Seleção atual: sinais textuais · validação pendente</p>' : '';
-    const allResults = s.layer === 'all' ? `${currentSelection}<div id="layer-panel-${day.date}" role="tabpanel" aria-labelledby="layer-tab-${day.date}-all">${table}<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(day.total)}</span><div class="day-actions">${pagination}${expand}</div></div></div>` : '';
-    return `<article class="day-card" data-day="${day.date}" aria-busy="${s.loading}"><div class="day-head"><div class="day-title"><span class="day-icon">${icon('calendar')}</span><div><h3>${esc(title)}</h3><p>${esc(human(day.date, { weekday: 'long' }))}</p></div></div><p class="day-counts"><strong>${number.format(day.total)}</strong> publicações nesta seleção</p></div>${layerTabs(day, s, title)}${allResults}</article>`;
+    return `<article class="day-card" data-day="${day.date}" aria-busy="${s.loading}"><div class="day-head"><div class="day-title"><span class="day-icon">${icon('calendar')}</span><div><h3>${esc(title)}</h3><p>${esc(human(day.date, { weekday: 'long' }))}</p></div></div><p class="day-counts"><strong>${number.format(day.total)}</strong> registros</p></div>${table}<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(day.total)}</span><div class="day-actions">${pagination}${expand}</div></div></article>`;
   }
   function replaceDay(day, focus) {
     const card = $(`[data-day="${day.date}"]`);
@@ -248,6 +210,66 @@
     } catch (error) { if (state.generation !== generation || s.request !== request) return; s.error = error; }
     s.loading = false;
     replaceDay(day, focus);
+  }
+  function outcomeState(group) {
+    if (!state.outcomeStates.has(group)) state.outcomeStates.set(group, { page: 0, items: [], total: 0, loading: true, error: null, request: 0 });
+    return state.outcomeStates.get(group);
+  }
+  function renderOutcome(group) {
+    const target = $(`#${group === 'highlight' ? 'highlight-results' : 'attention-results'}`);
+    const count = $(`#${group === 'highlight' ? 'highlight-count' : 'attention-results-count'}`);
+    const current = outcomeState(group);
+    count.textContent = number.format(current.total);
+    if (current.loading) { target.innerHTML = '<p class="empty-state" role="status">Carregando resultados persistidos…</p>'; return; }
+    if (current.error) { target.innerHTML = `<p class="empty-state" role="alert">${errorText(current.error)} <button type="button" class="day-action" data-outcome-retry="${group}">Tentar novamente</button></p>`; return; }
+    if (!current.items.length) {
+      const note = state.meta?.pipeline?.ai_enabled ? 'Nenhum registro classificado neste grupo.' : 'Sem resultados analisados: chamadas de embeddings e LLM estão desativadas.';
+      target.innerHTML = `<p class="empty-state">${note}</p>`;
+      return;
+    }
+    const pages = Math.max(1, Math.ceil(current.total / 20));
+    const table = `<div class="table-scroll" tabindex="0" role="region" aria-label="${group === 'highlight' ? 'Destaques' : 'Registros que merecem atenção'}"><table class="opportunity-table"><thead><tr><th>PUBLICAÇÃO</th><th>ÓRGÃO / ENTIDADE</th><th>ANÁLISE</th><th>PRAZO / SITUAÇÃO</th><th>VALOR</th><th>FONTE</th></tr></thead><tbody>${current.items.map(row).join('')}</tbody></table></div>`;
+    const paging = pages > 1 ? `<div class="day-footer"><span>Página ${current.page + 1} de ${pages} · ${number.format(current.total)} registros</span><div class="day-actions"><button class="day-action" data-outcome-page="prev" data-outcome-group="${group}" ${current.page === 0 ? 'disabled' : ''}>Anterior</button><button class="day-action" data-outcome-page="next" data-outcome-group="${group}" ${current.page >= pages - 1 ? 'disabled' : ''}>Próxima</button></div></div>` : '';
+    target.innerHTML = table + paging;
+  }
+  async function loadOutcome(group) {
+    const current = outcomeState(group), generation = state.generation, request = ++current.request;
+    current.loading = true; current.error = null; renderOutcome(group);
+    const params = { ...currentParams(), classification: group, limit: 20, offset: current.page * 20 };
+    try {
+      const [days, records] = await Promise.all([api('days', params), api('records', params)]);
+      if (state.generation !== generation || current.request !== request) return;
+      current.total = days.total; current.items = records.items;
+    } catch (error) {
+      if (state.generation !== generation || current.request !== request) return;
+      current.error = error;
+    }
+    current.loading = false;
+    renderOutcome(group);
+  }
+  async function loadFunnelConfig() {
+    try {
+      state.config = await api('funnel-config');
+      $('#ai-prompt').value = state.config.prompt;
+      $('#ai-threshold').value = String(state.config.threshold);
+      $('#ai-threshold-value').value = String(state.config.threshold);
+      $('#ai-threshold-value').textContent = String(state.config.threshold);
+      $('#ai-gate-note').textContent = state.config.aiEnabled
+        ? 'Chamadas habilitadas por configuração do servidor.'
+        : 'Chamadas de embeddings e LLM desativadas no servidor; salvar o prompt não dispara processamento.';
+      $('#ai-config-status').textContent = 'Configuração carregada do catálogo.';
+    } catch (error) { $('#ai-config-status').textContent = error.message; }
+  }
+  async function saveFunnelConfig() {
+    const button = $('#save-ai-config'); button.disabled = true;
+    try {
+      const response = await fetch('/api/funnel-config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt: $('#ai-prompt').value, threshold: Number($('#ai-threshold').value) }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Não foi possível salvar a configuração.');
+      state.config = result; $('#ai-config-status').textContent = 'Configuração salva. Não houve chamada ao LLM.';
+    } catch (error) { $('#ai-config-status').textContent = error.message; }
+    finally { button.disabled = false; }
   }
   function observeEnd() {
     state.observer?.disconnect();
@@ -273,25 +295,47 @@
     $('#feed-end-text').hidden = !$('#load-more').hidden;
     observeEnd();
   }
+  async function updateStageCounts(filter, currentTotal) {
+    const stages = ['base', 'relevant', 'highlight'];
+    const current = state.stage;
+    const results = await Promise.all(stages.map(async (stage) => {
+      if (stage === current) return [stage, currentTotal];
+      try { return [stage, (await api('days', { ...filter, stage })).total]; }
+      catch { return [stage, null]; }
+    }));
+    for (const [stage, total] of results) $(`#stage-${stage}-count`).textContent = total === null ? '—' : number.format(total);
+  }
   async function renderFeed() {
     if (!state.filter) return;
     const generation = ++state.generation;
-    state.observer?.disconnect(); state.busy = false; state.shown = 0; state.days = []; state.dayStates.clear();
-    $('#feed').innerHTML = '<p class="empty-state" role="status">Consultando as bases…</p>';
+    state.observer?.disconnect(); state.busy = false; state.shown = 0; state.days = []; state.dayStates.clear(); state.outcomeStates.clear();
+    $('#feed').hidden = state.stage === 'highlight';
+    $('#highlight-groups').hidden = state.stage !== 'highlight';
+    $('#ai-config').hidden = state.stage !== 'highlight';
+    document.querySelectorAll('[data-stage]').forEach((tab) => {
+      const active = tab.dataset.stage === state.stage;
+      tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active));
+    });
+    $('#feed').innerHTML = '<p class="empty-state" role="status">Consultando o catálogo local…</p>';
+    $('#highlight-results').innerHTML = ''; $('#attention-results').innerHTML = '';
     $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
     $('#match-count').textContent = 'Consultando…';
-    $('#nav-alerts-count')?.replaceChildren(document.createTextNode('—'));
     const filter = currentParams();
-    const category = state.meta.categories.find((c) => c.id === filter.area);
-    $('#feed-context').textContent = `${shortDate(filter.start)} a ${shortDate(filter.end)} · Publicações mais recentes primeiro`;
+    $('#feed-context').textContent = `${shortDate(filter.start)} a ${shortDate(filter.end)} · ${state.stage === 'base' ? 'Base completa' : state.stage === 'relevant' ? 'Sinais determinísticos do perfil' : 'Análise da etapa final'}`;
     try {
       const result = await api('days', filter);
       if (generation !== state.generation) return;
       state.days = result.days;
-      $('#match-count').textContent = `${number.format(result.total)} registros encontrados`;
-      if (filter.view === 'selected') $('#nav-alerts-count')?.replaceChildren(document.createTextNode(number.format(result.total)));
+      $('#match-count').textContent = `${number.format(result.total)} registros nesta etapa`;
+      updateStageCounts(filter, result.total);
+      if (state.stage === 'highlight') {
+        $('#load-more').hidden = true;
+        await loadFunnelConfig();
+        await Promise.all([loadOutcome('highlight'), loadOutcome('attention')]);
+        return;
+      }
       if (!result.total) {
-        $('#feed').innerHTML = `<p class="empty-state">${filter.view === 'direct' ? 'Os destaques dependem de validação documental. Consulte Em alerta para explorar sinais textuais do perfil.' : 'Nenhuma publicação encontrada nesta seleção. A cobertura possui lacunas; amplie o período ou ajuste os filtros.'}</p>`;
+        $('#feed').innerHTML = `<p class="empty-state">${state.stage === 'relevant' ? 'Nenhum sinal determinístico localizado neste período e filtro.' : 'Nenhuma publicação encontrada nesta seleção.'}</p>`;
         return;
       }
       $('#feed').innerHTML = '';
@@ -299,11 +343,10 @@
     } catch (error) {
       if (generation !== state.generation) return;
       $('#match-count').textContent = 'Consulta indisponível';
+      $('#feed').hidden = false;
       $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
     }
-  }
-
-  function safeLink(value, label) {
+  }  function safeLink(value, label) {
     try { const url = new URL(value); if (['http:', 'https:'].includes(url.protocol)) return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`; } catch { /* Endereço ausente ou inválido. */ }
     return `${esc(label)}: não informado`;
   }
@@ -336,42 +379,55 @@
     document.querySelectorAll('input[name="theme"], input[name="palette"]').forEach((input) => { input.checked = input.value === appearance[input.name]; });
     if (persist) { try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance)); } catch { if ($('.settings-note')) $('.settings-note').textContent = 'Preferências aplicadas nesta sessão.'; } }
   }
-  function routeFromHash() { return Object.keys(routes).find((route) => routes[route] === location.hash) || 'radar'; }
   function showRoute(route, focus = false) {
     state.route = route;
     const radar = route === 'radar';
+    if (route === 'highlights' || route === 'alerts') state.stage = 'highlight';
     if (radar) { state.generation++; state.busy = false; }
     if ($('#radar-view')) $('#radar-view').hidden = !radar;
     else radarSections.forEach((section) => { section.hidden = !radar; });
     feedSection.hidden = radar;
     closeFilter(false); closeSettings(false);
-    document.querySelectorAll('[data-route]').forEach((link) => { const current = link.dataset.route === route; link.classList.toggle('active', current || link.dataset.route === 'opportunities' && !radar); if (current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); });
-    document.title = `${routeTitles[route]} | Radar de Oportunidades`;
-    $('#feed-title').textContent = routeTitles[route];
+    document.querySelectorAll('[data-route]').forEach((link) => { const current = link.dataset.route === route; link.classList.toggle('active', current || link.dataset.route === 'opportunities' && !radar); if (current || link.dataset.route === 'opportunities' && !radar) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); });
+    const title = state.stage === 'highlight' ? 'Destaques' : state.stage === 'relevant' ? 'Relevantes' : routeTitles[route] || 'Funil';
+    document.title = `${title} | Radar de Oportunidades`;
+    $('#feed-title').textContent = state.route === 'opportunities' ? 'Funil' : title;
+    document.querySelectorAll('[data-stage]').forEach((tab) => {
+      const active = tab.dataset.stage === state.stage;
+      tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active));
+    });
+    $('#highlight-groups').hidden = state.stage !== 'highlight';
+    $('#ai-config').hidden = state.stage !== 'highlight';
     state.observer?.disconnect();
     if (!radar && state.filter) { populateForm(); renderFeed(); }
+    else if (!radar) $('#feed').innerHTML = '<p class="empty-state">O catálogo local ainda está sendo montado. Os registros aparecerão automaticamente após a importação em segundo plano.</p>';
     if (focus) { const heading = radar ? $('.intro h1') : $('#feed-title'); heading.tabIndex = -1; heading.focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: 'instant' }); }
   }
   async function start() {
+    if (state.bootstrapping) return;
+    state.bootstrapping = true;
     $('#refresh-data').disabled = true;
     try {
       const meta = await api('bootstrap');
       renderMetadata(meta);
-      if (!state.filter) state.filter = { start: meta.defaultStart, end: meta.last, query: '', view: 'all', area: '', uf: '' };
-      populateForm();
+      if (!state.filter && meta.defaultStart && meta.last) state.filter = { start: meta.defaultStart, end: meta.last, query: '', view: 'all', area: '', uf: '' };
+      if (state.filter) populateForm();
+      $('#filter-toggle').disabled = !meta.last;
       showRoute(routeFromHash());
-      renderCandidateCount(meta);
+      if (meta.last) renderCandidateCount(meta);
     } catch (error) {
       $('#processed-count').textContent = 'Não foi possível consultar as bases';
       $('#partial-note').textContent = error.message;
       $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
-    } finally { $('#refresh-data').disabled = false; }
+    } finally { state.bootstrapping = false; $('#refresh-data').disabled = false; }
   }
 
   prepareInterface();
   try { applyAppearance(JSON.parse(localStorage.getItem(APPEARANCE_KEY))); } catch { applyAppearance(null); }
   pollCollectorStatus();
   window.setInterval(pollCollectorStatus, 30000);
+  pollPipelineStatus();
+  window.setInterval(pollPipelineStatus, 15000);
   $('#profile-toggle')?.addEventListener('click', () => { if (!$('#settings-panel').hidden) return closeSettings(); closeFilter(false); $('#settings-panel').hidden = false; $('#profile-toggle').setAttribute('aria-expanded', 'true'); $('#settings-close').focus(); });
   $('#settings-close')?.addEventListener('click', () => closeSettings());
   $('#settings-panel')?.addEventListener('change', (event) => { if (['theme', 'palette'].includes(event.target.name)) applyAppearance({ ...appearance, [event.target.name]: event.target.value }, true); });
@@ -389,56 +445,61 @@
   document.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => { if (!state.meta) return; $('#date-start').value = [state.meta.first, shifted(state.meta.last, 1 - Number(button.dataset.preset))].sort().at(-1); $('#date-end').value = state.meta.last; }));
   $('#refresh-data').addEventListener('click', start);
   $('#load-more').addEventListener('click', appendDays);
-  $('#feed').addEventListener('click', (event) => {
+  $('#funnel-tabs').addEventListener('click', (event) => {
+    const tab = event.target.closest('[data-stage]'); if (!tab) return;
+    state.stage = tab.dataset.stage; state.route = 'opportunities';
+    history.replaceState(null, '', routes.opportunities); showRoute('opportunities', true);
+  });
+  $('#funnel-tabs').addEventListener('keydown', (event) => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const tabs = [...document.querySelectorAll('#funnel-tabs [data-stage]')], current = tabs.indexOf(event.target.closest('[data-stage]'));
+    if (current < 0) return;
+    event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    tabs[next].focus(); tabs[next].click();
+  });
+  $('#ai-threshold').addEventListener('input', () => { $('#ai-threshold-value').value = $('#ai-threshold').value; $('#ai-threshold-value').textContent = $('#ai-threshold').value; });
+  $('#save-ai-config').addEventListener('click', saveFunnelConfig);
+  $('#filter-form').addEventListener('submit', (event) => {
+    event.preventDefault(); if (!state.meta?.last) return;
+    const start = $('#date-start').value, end = $('#date-end').value;
+    if (!start || !end || start > end) { $('#filter-error').textContent = 'Informe um período válido, com início anterior ou igual ao fim.'; return; }
+    state.filter = { start, end, query: $('#query').value.trim(), view: 'all', area: $('#filter-area').value, uf: $('#filter-uf').value };
+    renderFeed(); closeFilter();
+  });
+  $('#filter-reset').addEventListener('click', () => {
+    if (!state.meta?.defaultStart || !state.meta?.last) return;
+    state.filter = { start: state.meta.defaultStart, end: state.meta.last, query: '', view: 'all', area: '', uf: '' };
+    showRoute('opportunities'); closeFilter();
+  });
+  document.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => {
+    if (!state.meta?.first || !state.meta?.last) return;
+    $('#date-start').value = [state.meta.first, shifted(state.meta.last, 1 - Number(button.dataset.preset))].sort().at(-1);
+    $('#date-end').value = state.meta.last;
+  }));
+  $('#refresh-data').addEventListener('click', start);
+  $('#load-more').addEventListener('click', appendDays);
+  feedSection.addEventListener('click', (event) => {
     const button = event.target.closest('button'); if (!button) return;
     if (button.hasAttribute('data-refresh')) return start();
     if (button.dataset.detail) return showDetails(button.dataset.detail, button.dataset.source === 'true', button);
+    if (button.dataset.outcomeRetry) return loadOutcome(button.dataset.outcomeRetry);
+    if (button.dataset.outcomePage) {
+      const group = button.dataset.outcomeGroup, current = outcomeState(group), pages = Math.ceil(current.total / 20);
+      current.page = Math.max(0, Math.min(pages - 1, current.page + (button.dataset.outcomePage === 'next' ? 1 : -1)));
+      return loadOutcome(group);
+    }
     const card = button.closest('[data-day]'); if (!card) return;
-    const day = state.days.find((d) => d.date === card.dataset.day); if (!day) return;
-    const s = dayState(day.date); let focus;
-    if (button.dataset.layer) { s.layer = button.dataset.layer; s.previewHelp = null; return replaceDay(day, `[data-layer="${s.layer}"]`); }
-    if (button.dataset.previewHelp) { s.previewHelp = s.previewHelp === button.dataset.previewHelp ? null : button.dataset.previewHelp; return replaceDay(day, `[data-preview-help="${button.dataset.previewHelp}"]`); }
-    if (button.hasAttribute('data-expand')) { s.expanded = !s.expanded; s.page = 0; focus = '[data-expand]'; }
-    else if (button.dataset.page) { const pages = Math.ceil(day.total / (s.expanded ? 100 : 20)); s.page = Math.max(0, Math.min(pages - 1, s.page + (button.dataset.page === 'next' ? 1 : -1))); focus = `[data-page="${button.dataset.page}"]:not(:disabled)`; }
+    const day = state.days.find((entry) => entry.date === card.dataset.day); if (!day) return;
+    const current = dayState(day.date); let focus;
+    if (button.hasAttribute('data-expand')) { current.expanded = !current.expanded; current.page = 0; focus = '[data-expand]'; }
+    else if (button.dataset.page) { const pages = Math.ceil(day.total / (current.expanded ? 100 : 20)); current.page = Math.max(0, Math.min(pages - 1, current.page + (button.dataset.page === 'next' ? 1 : -1))); focus = `[data-page="${button.dataset.page}"]:not(:disabled)`; }
     else if (!button.hasAttribute('data-retry')) return;
     loadDay(day, focus);
-  });
-  $('#feed').addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      const card = event.target.closest('[data-day]');
-      const day = state.days.find((entry) => entry.date === card?.dataset.day);
-      if (day && dayState(day.date).previewHelp) {
-        const s = dayState(day.date);
-        s.previewHelp = null;
-        event.preventDefault();
-        return replaceDay(day, `[data-layer="${s.layer}"]`);
-      }
-    }
-    const tab = event.target.closest('.layer-tab');
-    if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const tabs = [...tab.parentElement.querySelectorAll('.layer-tab')];
-    const index = tabs.indexOf(tab);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-    tabs[next].click();
-  });
-  $('#feed').addEventListener('change', (event) => {
-    const input = event.target.closest('[data-preview-rule]');
-    if (!input) return;
-    const card = input.closest('[data-day]');
-    const day = state.days.find((entry) => entry.date === card?.dataset.day);
-    if (!day) return;
-    const s = dayState(day.date);
-    s.previewRules[s.layer] ||= {};
-    s.previewRules[s.layer][input.dataset.previewRule] = input.checked;
-    s.previewHelp = null;
-    replaceDay(day, `[data-preview-rule="${input.dataset.previewRule}"]`);
-  });
-  $('#dialog-close').addEventListener('click', () => $('#details').close());
+  });  $('#dialog-close').addEventListener('click', () => $('#details').close());
   $('#details').addEventListener('close', () => { state.detailRequest++; if (state.opener?.isConnected) state.opener.focus(); });
   document.addEventListener('keydown', (event) => { if (event.key !== 'Escape' || $('#details').open) return; if (!$('#filter-panel').hidden) closeFilter(); if ($('#settings-panel') && !$('#settings-panel').hidden) closeSettings(); });
   document.addEventListener('click', (event) => { if (!$('#filter-panel').hidden && !event.target.closest('.filter-wrap')) closeFilter(false); if ($('#settings-panel') && !$('#settings-panel').hidden && !event.target.closest('.profile-area')) closeSettings(false); });
-  document.querySelectorAll('[data-route]').forEach((link) => link.addEventListener('click', (event) => { event.preventDefault(); const route = link.dataset.route; history.pushState(null, '', routes[route]); showRoute(route, true); }));
+  document.querySelectorAll('[data-route]').forEach((link) => link.addEventListener('click', (event) => { event.preventDefault(); const route = link.dataset.route; if (route === 'opportunities') state.stage = 'base'; history.pushState(null, '', routes[route]); showRoute(route, true); }));
   window.addEventListener('hashchange', () => showRoute(routeFromHash(), true));
   showRoute(routeFromHash());
   start();
