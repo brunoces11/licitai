@@ -153,6 +153,7 @@ class DocumentPersistenceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             with patch.dict('os.environ', {'OPENAI_EMBEDDING_DIMENSIONS': '2'}):
                 catalog = Catalog(Path(folder) / 'catalog.sqlite3')
+            catalog.save_related_configuration([{'operator': 'contains', 'value': 'contratação'}])
             catalog.ingest('source.sqlite3', 0, [row], profile)
             raw_hash = digest(raw_text)
             document_hash = catalog.store_documents('test-record', raw_hash, [document])
@@ -253,6 +254,7 @@ class DocumentPersistenceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             catalog = Catalog(Path(folder) / 'catalog.sqlite3')
+            catalog.save_related_configuration([{'operator': 'contains', 'value': 'contratação'}])
             catalog.ingest('source.sqlite3', 0, [row], profile)
             with patch('ai_provider.OpenAIProvider', return_value=FakeProvider()):
                 worker = PipelineWorker(catalog, [], lambda: profile, ai_enabled=True)

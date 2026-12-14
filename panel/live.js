@@ -12,7 +12,7 @@
   const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
-  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), outcomeStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
@@ -34,8 +34,12 @@
     $('#overview-title').textContent = 'Última data com publicações';
     $('.section-aside').textContent = 'Dados coletados do PNCP';
     $('.metric-total > p').textContent = 'Publicações na última data disponível';
-    $('.metric-direct > p').textContent = 'Validação documental ainda pendente';
-    $('.metric-attention > p').textContent = 'Sinais textuais do perfil, a validar';
+    $('.metric-direct .card-label').textContent = 'SINAIS DIRETOS';
+    $('.metric-direct > p').textContent = 'Registros com sinal textual do perfil';
+    $('.metric-direct .metric-footer').lastChild.textContent = 'Classificação determinística';
+    $('.metric-attention .card-label').textContent = 'ATENÇÃO';
+    $('.metric-attention > p').textContent = 'Quase aderentes; revisar o contexto';
+    $('.metric-attention .metric-footer').lastChild.textContent = 'Revisão de contexto';
     $('.chart-legend span:last-child').textContent = 'Dados coletados';
     $('.page-footer span:last-child').textContent = 'Consulta às bases locais · situação conforme a coleta';
     $('.dialog-head .overline').textContent = 'PUBLICAÇÃO DO PNCP';
@@ -74,9 +78,11 @@
     if (meta.profileError) $('#partial-note').textContent += ` ${meta.profileError}`;
     const pipeline = meta.pipeline || {};
     $('#pipeline-note').textContent = pipeline.state === 'importing'
-      ? `Indexação local em andamento · ${number.format(pipeline.imported || 0)} registros processados. A navegação e as consultas não acionam IA.`
-      : pipeline.state === 'error' ? `Falha na indexação local: ${pipeline.last_error || 'tentaremos novamente automaticamente.'}`
-      : meta.total ? 'Catálogo local persistido · filtros e triagem carregados sem reprocessar os registros ao abrir.'
+      ? `Importação local em andamento · ${number.format(pipeline.imported || 0)} registros no catálogo.`
+      : pipeline.state === 'processing'
+        ? `Atualizando filtros e classificação em segundo plano · ${number.format(pipeline.related?.cursor || 0)} registros percorridos.`
+      : pipeline.state === 'error' ? `Processamento suspenso: ${pipeline.last_error || 'verifique o perfil.'}`
+      : meta.total ? 'Catálogo local persistido · consultar as abas não refaz a coleta nem chama a IA.'
       : pipeline.message || 'Aguardando importação das bases locais.';
     const max = Math.max(...meta.week.map((day) => day.total), 1);
     $('#chart').innerHTML = meta.week.map((day) => {
@@ -98,16 +104,15 @@
   async function renderCandidateCount(meta) {
     if (meta.profileError) { $('#attention-count').textContent = '—'; $('#direct-count').textContent = '—'; return; }
     try {
-      const [result, highlights] = await Promise.all([
-        api('days', { start: meta.last, end: meta.last, stage: 'relevant' }),
-        meta.pipeline?.ai_enabled
-          ? api('days', { start: meta.last, end: meta.last, stage: 'highlight', classification: 'highlight' })
-          : Promise.resolve(null)
+      const [direct, attention] = await Promise.all([
+        api('days', { start: meta.last, end: meta.last, stage: 'relevant', classification: 'relevant' }),
+        api('days', { start: meta.last, end: meta.last, stage: 'attention' })
       ]);
       if (state.meta !== meta) return;
-      $('#attention-count').textContent = number.format(result.total);
-      $('#direct-count').textContent = highlights ? number.format(highlights.total) : '—';
-      $('#direct-percent').textContent = highlights ? '' : 'IA desativada';
+      $('#attention-count').textContent = number.format(attention.total);
+      $('#direct-count').textContent = number.format(direct.total);
+      $('#direct-percent').textContent = '';
+      $('#attention-percent').textContent = '';
     } catch {
       if (state.meta === meta) { $('#attention-count').textContent = '—'; $('#direct-count').textContent = '—'; }
     }
@@ -173,25 +178,97 @@
   }
   function routeFromHash() { return Object.keys(routes).find((route) => routes[route] === location.hash) || 'radar'; }
   function dayState(date) {
-    if (!state.dayStates.has(date)) state.dayStates.set(date, { page: 0, expanded: false, items: [], loading: true, request: 0, error: null });
+    if (!state.dayStates.has(date)) state.dayStates.set(date, {
+      stage: 'data', views: new Map(), report: null, reportLoading: false, reportError: null,
+      messages: [], chatLoading: false, chatError: null, chatLoaded: false, focusedRecordId: null,
+    });
     return state.dayStates.get(date);
   }
+  function viewState(day, stage) {
+    const stateForDay = dayState(day.date);
+    if (!stateForDay.views.has(stage)) stateForDay.views.set(stage, {
+      page: 0, expanded: false, items: [], loading: false, error: null, request: 0,
+    });
+    return stateForDay.views.get(stage);
+  }
   function row(item) {
-    const title = item.title.length > 190 ? item.title.slice(0, 187) + '…' : item.title;
-    const category = item.areas.map((area) => area.title).join('; ') || 'Análise documental pendente';
-    const classification = item.classification === 'highlight' ? 'Destaque' : item.classification === 'attention' ? 'Merece atenção' : labels[item.status];
-    const explanation = item.summary || item.reason;
-    return `<tr><td><button type="button" class="opportunity-name" data-detail="${esc(item.id)}">${esc(title)}</button><span class="cell-sub opportunity-reason">${esc(explanation)}</span></td><td>${esc(item.org)}<span class="cell-sub">${esc(item.city)} · ${esc(item.uf)}</span></td><td><span class="status ${esc(item.classification || item.status)}">${esc(classification)}</span><span class="cell-sub">${item.score === null ? esc(category) : `Nota ${number.format(item.score)} · ${esc(category)}`}</span></td><td>${item.deadline ? esc(shortDate(item.deadline)) : 'Não informado'}<span class="cell-sub">${esc(item.situation)}</span></td><td>${item.value === null ? 'Não informado' : esc(money.format(item.value))}<span class="cell-sub">Estimado na coleta</span></td><td><button type="button" class="source-button" data-detail="${esc(item.id)}" data-source="true">PNCP</button></td></tr>`;
+    const title = (item.title || 'Objeto não informado').length > 190 ? item.title.slice(0, 187) + '…' : item.title || 'Objeto não informado';
+    const areas = Array.isArray(item.areas) ? item.areas : [];
+    const category = areas.map((area) => area.title).join('; ') || 'Evidência textual a revisar';
+    const nearMiss = item.relatedStatus === 'attention';
+    const classification = item.classification === 'highlight' ? 'Destaque' : item.classification === 'attention' || nearMiss || item.status === 'insufficient' ? 'Atenção' : labels[item.status] || 'Sem triagem';
+    const failed = Array.isArray(item.relatedEvidence) ? item.relatedEvidence : [];
+    const missed = failed.map((index) => state.relatedConfig?.conditions?.[index]).filter(Boolean).map((condition) =>
+      condition.operator === 'contains' ? `Não encontrou “${condition.value}”` : `Encontrou o termo excluído “${condition.value}”`);
+    const explanation = nearMiss && missed.length ? `Quase passou · ${missed.join('; ')}` : item.summary || item.reason || '';
+    const statusClass = nearMiss || item.status === 'insufficient' ? 'insufficient' : item.status || item.classification || 'pending';
+    return `<tr><td><button type="button" class="opportunity-name" data-detail="${esc(item.id)}">${esc(title)}</button><span class="cell-sub opportunity-reason">${esc(explanation)}</span></td><td>${esc(item.org || 'Não informado')}<span class="cell-sub">${esc(item.city || 'Não informado')} · ${esc(item.uf || '—')}</span></td><td><span class="status ${esc(statusClass)}">${esc(classification)}</span><span class="cell-sub">${item.score === null || item.score === undefined ? esc(category) : `Nota ${number.format(item.score)} · ${esc(category)}`}</span></td><td>${item.deadline ? esc(shortDate(item.deadline)) : 'Não informado'}<span class="cell-sub">${esc(item.situation || 'Prazo informado')}</span></td><td>${item.value === null || item.value === undefined ? 'Não informado' : esc(money.format(item.value))}<span class="cell-sub">Estimado na coleta</span></td><td><button type="button" class="source-button" data-detail="${esc(item.id)}" data-source="true">PNCP</button></td></tr>`;
+  }
+  function resultsTable(items, day, label) {
+    return items.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${esc(label)} de ${esc(day.date)}"><table class="opportunity-table"><thead><tr><th scope="col">PUBLICAÇÃO</th><th scope="col">ÓRGÃO / ENTIDADE</th><th scope="col">ADERÊNCIA</th><th scope="col">PRAZO / SITUAÇÃO</th><th scope="col">VALOR</th><th scope="col">FONTE</th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>` : `<p class="empty-state">Nenhum registro ${label === 'Dados brutos' ? 'coletado' : 'encontrado'} nesta página.</p>`;
+  }
+  function conditionRows(day) {
+    const conditions = state.relatedDraft || state.relatedConfig?.conditions || [];
+    const rows = conditions.length ? conditions : [{ operator: 'contains', value: '', join: 'and' }];
+    return rows.map((condition, index) => {
+      const prefix = `related-${day.date}-${index}`;
+      return `<div class="related-condition" data-condition-row="${index}">${index ? `<label class="sr-only" for="${prefix}-join">Conector da condição ${index + 1}</label><select id="${prefix}-join" data-condition-join aria-label="Conector antes da condição ${index + 1}"><option value="and" ${condition.join === 'and' ? 'selected' : ''}>E</option><option value="or" ${condition.join === 'or' ? 'selected' : ''}>OU</option></select>` : '<span class="related-first-join" aria-hidden="true">Onde</span>'}<label class="sr-only" for="${prefix}-op">Operador da condição ${index + 1}</label><select id="${prefix}-op" data-condition-operator aria-label="Operador da condição ${index + 1}"><option value="contains" ${condition.operator === 'contains' ? 'selected' : ''}>Contém</option><option value="not_contains" ${condition.operator === 'not_contains' ? 'selected' : ''}>Não contém</option></select><label class="sr-only" for="${prefix}-value">Termo da condição ${index + 1}</label><input id="${prefix}-value" data-condition-value maxlength="120" value="${esc(condition.value)}" placeholder="Digite palavra ou expressão" required>${index ? `<button type="button" class="day-action related-remove" data-remove-condition aria-label="Remover condição ${index + 1}">Remover</button>` : ''}</div>`;
+    }).join('');
+  }
+  function dateTabLabel(date) {
+    return human(date, { day: '2-digit', month: 'short', year: '2-digit' }).replace(/\./g, '').toUpperCase();
+  }
+  function relatedEditor(day) {
+    const config = state.relatedConfig;
+    const pending = config?.configured && !config.complete;
+    const note = !config?.configured ? 'Defina as condições e execute para classificar os registros.'
+      : pending ? `Aplicando ao histórico · ${number.format(config.cursor || 0)} percorridos; ${number.format(config.matched || 0)} relacionados até agora.`
+      : `Filtro salvo · ${number.format(config.matched || 0)} relacionados; ${number.format(config.attention || 0)} quase aderentes com sinal do perfil.`;
+    return `<section class="related-editor" aria-label="Filtro global de relacionados"><div class="related-editor-head"><div><strong>Filtro de Relacionados</strong><p>Global · objeto, complemento, órgão, município e UF</p></div><button type="button" class="day-action" data-add-condition>+ Condição</button></div><form data-related-form="${esc(day.date)}"><div class="related-condition-list">${conditionRows(day)}</div><p class="related-logic-note">Condições avaliadas na ordem exibida; E/OU é aplicado da esquerda para a direita.</p><div class="related-editor-foot"><p class="settings-note" data-related-status role="status">${esc(note)}</p><button class="primary-button" type="submit" data-related-submit>Executar</button></div></form></section>`;
+  }
+  function aiHtml(day) {
+    const s = dayState(day.date), report = s.report;
+    const enabled = Boolean(state.meta?.pipeline?.ai_enabled);
+    const summary = !report ? 'Carregando análises salvas…' : !report.configured ? 'Configure e execute o filtro de Relacionados para selecionar os registros.'
+      : !enabled && !report.analyzed ? `${number.format(report.total || 0)} registros elegíveis; chamadas de embeddings e LLM desativadas no servidor.`
+      : `${number.format(report.analyzed)} analisados · ${number.format(report.pending)} aguardando · ${number.format(report.highlights)} destaques · ${number.format(report.attention)} atenção`;
+    const items = report?.items?.length ? `<ul class="ai-report-list">${report.items.map((item) => `<li><strong>${esc(item.title || 'Objeto não informado')}</strong><span>${item.score === null ? 'Sem nota' : `Nota ${number.format(item.score)}`} · ${esc(item.org || 'Órgão não informado')}</span><p>${esc(item.summary || item.reason || '')}</p></li>`).join('')}</ul>` : '<p class="empty-state">Ainda não há análises persistidas para este dia.</p>';
+    const reportArea = s.reportLoading ? '<p class="empty-state" role="status">Consultando análises salvas…</p>'
+      : s.reportError ? `<p class="empty-state" role="alert">${errorText(s.reportError)} <button type="button" class="day-action" data-retry>Atualizar</button></p>`
+      : `<details class="ai-report" ${report?.analyzed ? '' : 'open'}><summary>Relatório do dia · ${esc(summary)}</summary><div class="ai-report-body"><p>Resumo formado pelas análises individuais já persistidas; abrir esta aba não gera novas chamadas.</p>${items}</div></details>`;
+    const messages = s.messages.map((message) => `<div class="chat-message ${message.role === 'assistant' ? 'assistant' : 'user'}"><strong>${message.role === 'assistant' ? 'IA' : 'Você'}</strong><p>${esc(message.content)}</p></div>`).join('');
+    const chatNote = !enabled ? 'Chat indisponível: chamadas de IA estão desativadas no servidor.' : s.chatError ? esc(s.chatError) : '';
+    const chat = `<section class="ai-chat"><h4>Converse sobre este dia</h4><div class="chat-messages" data-chat-messages="${esc(day.date)}" aria-live="polite">${s.chatLoading ? '<p role="status">Carregando conversa…</p>' : messages || '<p class="empty-state">Faça uma pergunta sobre os registros e filtros exibidos.</p>'}</div><form data-chat-form="${esc(day.date)}"><label class="sr-only" for="chat-question-${esc(day.date)}">Pergunta sobre este dia</label><textarea id="chat-question-${esc(day.date)}" data-chat-question rows="2" maxlength="4000" placeholder="Pergunte sobre os registros deste dia" ${enabled ? '' : 'disabled'} required></textarea><button class="primary-button" type="submit" ${enabled ? '' : 'disabled'}>Enviar</button></form><p class="settings-note" data-chat-status role="status">${chatNote}</p></section>`;
+    const config = state.config;
+    const settings = `<details class="ai-settings"><summary>Configurar análise</summary><div><label>Instrução para o LLM<textarea data-ai-prompt rows="5" maxlength="4000">${esc(config?.prompt || '')}</textarea></label><label>Nota mínima para destaque <output data-ai-threshold-value>${number.format(config?.threshold ?? 80)}</output><input data-ai-threshold type="range" min="0" max="100" step="5" value="${config?.threshold ?? 80}"></label><button type="button" class="primary-button" data-ai-save>Salvar configuração</button><p class="settings-note" data-ai-config-status>${config ? 'Configuração salva no catálogo.' : 'Carregando configuração…'}</p><p class="ai-gate-note">${enabled ? 'Chamadas habilitadas na inicialização do servidor.' : 'Chamadas externas permanecem desativadas.'}</p></div></details>`;
+    return `<section class="ai-day-panel"><h4>IA · ${esc(dateTabLabel(day.date))}</h4>${reportArea}${chat}${settings}</section>`;
   }
   function dayHtml(day) {
-    const s = dayState(day.date), size = s.expanded ? 100 : 20;
-    const pages = Math.max(1, Math.ceil(day.total / size));
-    const from = s.items.length ? s.page * size + 1 : 0, to = s.items.length ? s.page * size + s.items.length : 0;
-    const title = human(day.date, { day: '2-digit', month: 'long', year: 'numeric' });
-    const table = s.loading ? '<p class="empty-state" role="status">Carregando publicações…</p>' : s.error ? `<p class="empty-state" role="alert">${errorText(s.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>` : s.items.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Publicações de ${esc(title)}"><table class="opportunity-table"><thead><tr><th scope="col">PUBLICAÇÃO</th><th scope="col">ÓRGÃO / ENTIDADE</th><th scope="col">TRIAGEM IN GROUPE</th><th scope="col">PRAZO / SITUAÇÃO</th><th scope="col">VALOR</th><th scope="col">FONTE</th></tr></thead><tbody>${s.items.map(row).join('')}</tbody></table></div>` : '<p class="empty-state">Nenhum registro nesta página.</p>';
-    const pagination = pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${s.page === 0 || s.loading ? 'disabled' : ''}>Anterior</button><span>Página ${s.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${s.page >= pages - 1 || s.loading ? 'disabled' : ''}>Próxima</button>` : '';
-    const expand = day.total > 20 ? `<button type="button" class="day-action" data-expand ${s.loading ? 'disabled' : ''}>${s.expanded ? '20 por página' : '100 por página'}</button>` : '';
-    return `<article class="day-card" data-day="${day.date}" aria-busy="${s.loading}"><div class="day-head"><div class="day-title"><span class="day-icon">${icon('calendar')}</span><div><h3>${esc(title)}</h3><p>${esc(human(day.date, { weekday: 'long' }))}</p></div></div><p class="day-counts"><strong>${number.format(day.total)}</strong> registros</p></div>${table}<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(day.total)}</span><div class="day-actions">${pagination}${expand}</div></div></article>`;
+    const s = dayState(day.date), stage = s.stage;
+    const data = viewState(day, stage);
+    const counts = { data: day.total, related: day.related || 0, relevant: day.relevant || 0, ai: day.ai || 0 };
+    const tabs = [['data', dateTabLabel(day.date), counts.data], ['related', 'Relacionados', counts.related], ['relevant', 'Relevante', counts.relevant], ['ai', 'IA', counts.ai]]
+      .map(([key, title, count]) => `<button type="button" id="tab-${day.date}-${key}" role="tab" class="day-tab ${stage === key ? 'active' : ''}" data-day-stage="${key}" aria-selected="${stage === key}" aria-controls="panel-${day.date}">${esc(title)} <span class="day-tab-count">${number.format(count)}</span></button>`).join('');
+    let content = '';
+    let footer = '';
+    if (stage === 'ai') content = aiHtml(day);
+    else {
+      const total = stage === 'data' ? day.total : stage === 'related' ? day.related || 0 : day.relevant || 0;
+      const limit = data.expanded ? 100 : 20;
+      const pages = Math.max(1, Math.ceil(total / limit));
+      const from = data.items.length ? data.page * limit + 1 : 0;
+      const to = data.items.length ? data.page * limit + data.items.length : 0;
+      if (stage === 'related') content += relatedEditor(day);
+      if (data.loading) content += '<p class="empty-state" role="status">Carregando registros salvos…</p>';
+      else if (data.error) content += `<p class="empty-state" role="alert">${errorText(data.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>`;
+      else if (stage === 'relevant') {
+        const direct = data.items.filter((item) => item.relatedStatus === 'matched' && item.status === 'potential');
+        const attention = data.items.filter((item) => item.relatedStatus === 'attention' || item.status === 'insufficient');
+        content += `<section class="relevant-results"><h4>Relevante <span class="day-tab-count">${number.format(Math.max(0, (day.relevant || 0) - (day.attention || 0)))}</span></h4>${resultsTable(direct, day, 'Relevante')}</section><section class="attention-subcard"><h4>Atenção <span class="day-tab-count">${number.format(day.attention || 0)}</span></h4><p>Quase passou no filtro ou exige validação do contexto.</p>${resultsTable(attention, day, 'Atenção')}</section>`;
+      } else content += resultsTable(data.items, day, stage === 'data' ? 'Dados brutos' : 'Relacionados');
+      footer = `<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(total)}</span><div class="day-actions">${pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${data.page === 0 || data.loading ? 'disabled' : ''}>Anterior</button><span>Página ${data.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${data.page >= pages - 1 || data.loading ? 'disabled' : ''}>Próxima</button>` : ''}${total > 20 ? `<button type="button" class="day-action" data-expand>${data.expanded ? '20 por página' : '100 por página'}</button>` : ''}</div></div>`;
+    }
+    return `<article class="day-card" data-day="${esc(day.date)}" aria-busy="${stage !== 'ai' && data.loading}"><div class="day-tabs" role="tablist" aria-label="Resultados de ${esc(dateTabLabel(day.date))}">${tabs}</div><div class="day-panel" id="panel-${esc(day.date)}" role="tabpanel" aria-labelledby="tab-${esc(day.date)}-${stage}">${content}</div>${footer}</article>`;
   }
   function replaceDay(day, focus) {
     const card = $(`[data-day="${day.date}"]`);
@@ -199,79 +276,143 @@
     card.outerHTML = dayHtml(day);
     if (focus) $(`[data-day="${day.date}"] ${focus}`)?.focus({ preventScroll: true });
   }
-  async function loadDay(day, focus) {
-    const s = dayState(day.date), generation = state.generation, request = ++s.request;
-    s.loading = true; s.error = null; replaceDay(day);
-    const limit = s.expanded ? 100 : 20;
+  async function loadChat(day) {
+    const s = dayState(day.date);
+    if (s.chatLoaded || s.chatLoading) return;
+    s.chatLoading = true; replaceDay(day);
     try {
-      const result = await api('records', { ...currentParams(), day: day.date, limit, offset: s.page * limit });
-      if (state.generation !== generation || s.request !== request) return;
-      s.items = result.items;
-    } catch (error) { if (state.generation !== generation || s.request !== request) return; s.error = error; }
-    s.loading = false;
+      let id = null;
+      try { id = localStorage.getItem(`pncp-ai-chat-${day.date}`); } catch { /* Conversa permanece na sessão. */ }
+      const result = await api('ai-chat', { day: day.date, conversationId: id || '' });
+      s.chatId = result.conversationId || id || null;
+      s.messages = result.messages || [];
+      s.chatLoaded = true;
+    } catch (error) { s.chatError = error.message; }
+    finally { s.chatLoading = false; replaceDay(day); }
+  }
+  async function loadAiDay(day, focus) {
+    const s = dayState(day.date);
+    const generation = state.generation;
+    s.reportLoading = true; s.reportError = null; replaceDay(day);
+    try {
+      if (!state.config) state.config = await api('funnel-config');
+      const report = await api('ai-report', { day: day.date });
+      if (generation === state.generation) s.report = report;
+    } catch (error) { if (generation === state.generation) s.reportError = error; }
+    s.reportLoading = false;
+    if (generation === state.generation) { replaceDay(day, focus); loadChat(day); }
+  }
+  async function loadDay(day, focus) {
+    const s = dayState(day.date), stage = s.stage;
+    if (stage === 'ai') return loadAiDay(day);
+    const view = viewState(day, stage), generation = state.generation, request = ++view.request;
+    view.loading = true; view.error = null; replaceDay(day);
+    const limit = view.expanded ? 100 : 20;
+    const params = { ...currentParams(), stage: stage === 'data' ? 'base' : stage, day: day.date,
+      limit, offset: view.page * limit };
+    if (stage === 'relevant') params.classification = '';
+    try {
+      const result = await api('records', params);
+      if (state.generation !== generation || view.request !== request) return;
+      view.items = result.items;
+    } catch (error) { if (state.generation !== generation || view.request !== request) return; view.error = error; }
+    view.loading = false;
     replaceDay(day, focus);
   }
-  function outcomeState(group) {
-    if (!state.outcomeStates.has(group)) state.outcomeStates.set(group, { page: 0, items: [], total: 0, loading: true, error: null, request: 0 });
-    return state.outcomeStates.get(group);
+  function syncRelatedDraft(form) {
+    if (!form) return;
+    state.relatedDraft = [...form.querySelectorAll('[data-condition-row]')].map((row, index) => ({
+      operator: row.querySelector('[data-condition-operator]')?.value || 'contains',
+      value: row.querySelector('[data-condition-value]')?.value || '',
+      join: index ? row.querySelector('[data-condition-join]')?.value || 'and' : 'and',
+    }));
   }
-  function renderOutcome(group) {
-    const target = $(`#${group === 'highlight' ? 'highlight-results' : 'attention-results'}`);
-    const count = $(`#${group === 'highlight' ? 'highlight-count' : 'attention-results-count'}`);
-    const current = outcomeState(group);
-    count.textContent = number.format(current.total);
-    if (current.loading) { target.innerHTML = '<p class="empty-state" role="status">Carregando resultados persistidos…</p>'; return; }
-    if (current.error) { target.innerHTML = `<p class="empty-state" role="alert">${errorText(current.error)} <button type="button" class="day-action" data-outcome-retry="${group}">Tentar novamente</button></p>`; return; }
-    if (!current.items.length) {
-      const note = state.meta?.pipeline?.ai_enabled ? 'Nenhum registro classificado neste grupo.' : 'Sem resultados analisados: chamadas de embeddings e LLM estão desativadas.';
-      target.innerHTML = `<p class="empty-state">${note}</p>`;
-      return;
-    }
-    const pages = Math.max(1, Math.ceil(current.total / 20));
-    const table = `<div class="table-scroll" tabindex="0" role="region" aria-label="${group === 'highlight' ? 'Destaques' : 'Registros que merecem atenção'}"><table class="opportunity-table"><thead><tr><th>PUBLICAÇÃO</th><th>ÓRGÃO / ENTIDADE</th><th>ANÁLISE</th><th>PRAZO / SITUAÇÃO</th><th>VALOR</th><th>FONTE</th></tr></thead><tbody>${current.items.map(row).join('')}</tbody></table></div>`;
-    const paging = pages > 1 ? `<div class="day-footer"><span>Página ${current.page + 1} de ${pages} · ${number.format(current.total)} registros</span><div class="day-actions"><button class="day-action" data-outcome-page="prev" data-outcome-group="${group}" ${current.page === 0 ? 'disabled' : ''}>Anterior</button><button class="day-action" data-outcome-page="next" data-outcome-group="${group}" ${current.page >= pages - 1 ? 'disabled' : ''}>Próxima</button></div></div>` : '';
-    target.innerHTML = table + paging;
-  }
-  async function loadOutcome(group) {
-    const current = outcomeState(group), generation = state.generation, request = ++current.request;
-    current.loading = true; current.error = null; renderOutcome(group);
-    const params = { ...currentParams(), classification: group, limit: 20, offset: current.page * 20 };
+  async function saveRelatedConfiguration(form) {
+    syncRelatedDraft(form);
+    const button = form.querySelector('[data-related-submit]');
+    const status = form.querySelector('[data-related-status]');
+    button.disabled = true;
+    if (status) status.textContent = 'Salvando o filtro e iniciando aplicação ao histórico…';
     try {
-      const [days, records] = await Promise.all([api('days', params), api('records', params)]);
-      if (state.generation !== generation || current.request !== request) return;
-      current.total = days.total; current.items = records.items;
+      const response = await fetch('/api/related-config', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conditions: state.relatedDraft }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Não foi possível aplicar o filtro.');
+      state.relatedConfig = result;
+      state.relatedDraft = result.conditions || [];
+      if (status) status.textContent = result.complete
+        ? `Filtro salvo · ${number.format(result.matched)} relacionados; ${number.format(result.attention || 0)} quase aderentes.`
+        : 'Filtro salvo · aplicando ao histórico em segundo plano.';
+      renderFeed();
     } catch (error) {
-      if (state.generation !== generation || current.request !== request) return;
-      current.error = error;
-    }
-    current.loading = false;
-    renderOutcome(group);
+      if (status) status.textContent = error.message;
+    } finally { button.disabled = false; }
   }
-  async function loadFunnelConfig() {
+  let relatedPollBusy = false;
+  async function pollRelatedConfiguration() {
+    if (relatedPollBusy || !state.relatedConfig?.configured || state.relatedConfig.complete) return;
+    relatedPollBusy = true;
     try {
-      state.config = await api('funnel-config');
-      $('#ai-prompt').value = state.config.prompt;
-      $('#ai-threshold').value = String(state.config.threshold);
-      $('#ai-threshold-value').value = String(state.config.threshold);
-      $('#ai-threshold-value').textContent = String(state.config.threshold);
-      $('#ai-gate-note').textContent = state.config.aiEnabled
-        ? 'Chamadas habilitadas por configuração do servidor.'
-        : 'Chamadas de embeddings e LLM desativadas no servidor; salvar o prompt não dispara processamento.';
-      $('#ai-config-status').textContent = 'Configuração carregada do catálogo.';
-    } catch (error) { $('#ai-config-status').textContent = error.message; }
+      const previous = state.relatedConfig;
+      const result = await api('related-config');
+      state.relatedConfig = result;
+      const note = !result.complete
+        ? `Aplicando ao histórico · ${number.format(result.cursor || 0)} de ${number.format(result.total || 0)} percorridos; ${number.format(result.matched || 0)} relacionados até agora.`
+        : `Filtro salvo · ${number.format(result.matched || 0)} relacionados; ${number.format(result.attention || 0)} quase aderentes com sinal do perfil.`;
+      document.querySelectorAll('[data-related-status]').forEach((element) => { element.textContent = note; });
+      if (result.complete && !previous.complete && state.route === 'opportunities') renderFeed();
+    } catch { /* A próxima consulta periódica atualiza o progresso. */ }
+    finally { relatedPollBusy = false; }
   }
-  async function saveFunnelConfig() {
-    const button = $('#save-ai-config'); button.disabled = true;
+  async function submitChat(form) {
+    const day = state.days.find((entry) => entry.date === form.dataset.chatForm);
+    if (!day) return;
+    const dayStateValue = dayState(day.date);
+    const input = form.querySelector('[data-chat-question]');
+    const question = input.value.trim();
+    if (!question || dayStateValue.chatLoading) return;
+    const caret = input.selectionStart;
+    dayStateValue.messages = [...dayStateValue.messages, { role: 'user', content: question }];
+    dayStateValue.chatLoading = true; dayStateValue.chatError = null;
+    replaceDay(day);
+    try {
+      const response = await fetch('/api/ai-chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          day: day.date, question, conversationId: dayStateValue.chatId || undefined,
+          context: {
+            stage: 'ai', recordId: dayStateValue.focusedRecordId || null,
+            focus: state.lastFocusTarget || 'conversa da aba IA', caret,
+            pointer: state.lastPointerTarget || '',
+            filters: state.filter || {},
+          },
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'A conversa não pôde ser processada.');
+      dayStateValue.chatId = result.conversationId;
+      try { localStorage.setItem(`pncp-ai-chat-${day.date}`, result.conversationId); } catch { /* A conversa continua salva no servidor. */ }
+      dayStateValue.messages = [...dayStateValue.messages, { role: 'assistant', content: result.answer }];
+      dayStateValue.chatLoaded = true;
+    } catch (error) { dayStateValue.chatError = error.message; }
+    finally { dayStateValue.chatLoading = false; replaceDay(day); }
+  }
+  async function saveFunnelConfig(button) {
+    const card = button.closest('[data-day]');
+    const status = card?.querySelector('[data-ai-config-status]');
+    const prompt = card?.querySelector('[data-ai-prompt]')?.value || '';
+    const threshold = Number(card?.querySelector('[data-ai-threshold]')?.value);
+    button.disabled = true;
     try {
       const response = await fetch('/api/funnel-config', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: $('#ai-prompt').value, threshold: Number($('#ai-threshold').value) }) });
+        body: JSON.stringify({ prompt, threshold }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Não foi possível salvar a configuração.');
       state.config = result;
-      $('#ai-config-status').textContent = result.aiEnabled
-        ? 'Configuração salva; a fila será processada em segundo plano.'
-        : 'Configuração salva. Não houve chamada ao LLM.';
-    } catch (error) { $('#ai-config-status').textContent = error.message; }
+      if (status) status.textContent = result.aiEnabled ? 'Salvo; os registros elegíveis entram na fila.' : 'Salvo. Nenhuma chamada de IA foi feita.';
+    } catch (error) { if (status) status.textContent = error.message; }
     finally { button.disabled = false; }
   }
   function observeEnd() {
@@ -298,47 +439,23 @@
     $('#feed-end-text').hidden = !$('#load-more').hidden;
     observeEnd();
   }
-  async function updateStageCounts(filter, currentTotal) {
-    const stages = ['base', 'relevant', 'highlight'];
-    const current = state.stage;
-    const results = await Promise.all(stages.map(async (stage) => {
-      if (stage === current) return [stage, currentTotal];
-      try { return [stage, (await api('days', { ...filter, stage })).total]; }
-      catch { return [stage, null]; }
-    }));
-    for (const [stage, total] of results) $(`#stage-${stage}-count`).textContent = total === null ? '—' : number.format(total);
-  }
   async function renderFeed() {
     if (!state.filter) return;
     const generation = ++state.generation;
-    state.observer?.disconnect(); state.busy = false; state.shown = 0; state.days = []; state.dayStates.clear(); state.outcomeStates.clear();
-    $('#feed').hidden = state.stage === 'highlight';
-    $('#highlight-groups').hidden = state.stage !== 'highlight';
-    $('#ai-config').hidden = state.stage !== 'highlight';
-    document.querySelectorAll('[data-stage]').forEach((tab) => {
-      const active = tab.dataset.stage === state.stage;
-      tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active));
-    });
+    state.stage = 'base';
+    state.observer?.disconnect(); state.busy = false; state.shown = 0; state.days = []; state.dayStates.clear();
     $('#feed').innerHTML = '<p class="empty-state" role="status">Consultando o catálogo local…</p>';
-    $('#highlight-results').innerHTML = ''; $('#attention-results').innerHTML = '';
     $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
     $('#match-count').textContent = 'Consultando…';
     const filter = currentParams();
-    $('#feed-context').textContent = `${shortDate(filter.start)} a ${shortDate(filter.end)} · ${state.stage === 'base' ? 'Base completa' : state.stage === 'relevant' ? 'Sinais determinísticos do perfil' : 'Análise da etapa final'}`;
+    $('#feed-context').textContent = `${shortDate(filter.start)} a ${shortDate(filter.end)} · dados pré-processados por dia`;
     try {
       const result = await api('days', filter);
       if (generation !== state.generation) return;
       state.days = result.days;
-      $('#match-count').textContent = `${number.format(result.total)} registros nesta etapa`;
-      updateStageCounts(filter, result.total);
-      if (state.stage === 'highlight') {
-        $('#load-more').hidden = true;
-        await loadFunnelConfig();
-        await Promise.all([loadOutcome('highlight'), loadOutcome('attention')]);
-        return;
-      }
+      $('#match-count').textContent = `${number.format(result.total)} registros nesta seleção`;
       if (!result.total) {
-        $('#feed').innerHTML = `<p class="empty-state">${state.stage === 'relevant' ? 'Nenhum sinal determinístico localizado neste período e filtro.' : 'Nenhuma publicação encontrada nesta seleção.'}</p>`;
+        $('#feed').innerHTML = '<p class="empty-state">Nenhuma publicação encontrada neste período e filtro.</p>';
         return;
       }
       $('#feed').innerHTML = '';
@@ -346,10 +463,10 @@
     } catch (error) {
       if (generation !== state.generation) return;
       $('#match-count').textContent = 'Consulta indisponível';
-      $('#feed').hidden = false;
       $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
     }
-  }  function safeLink(value, label) {
+  }
+  function safeLink(value, label) {
     try { const url = new URL(value); if (['http:', 'https:'].includes(url.protocol)) return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`; } catch { /* Endereço ausente ou inválido. */ }
     return `${esc(label)}: não informado`;
   }
@@ -407,36 +524,39 @@
     if (persist) { try { localStorage.setItem(APPEARANCE_KEY, JSON.stringify(appearance)); } catch { if ($('.settings-note')) $('.settings-note').textContent = 'Preferências aplicadas nesta sessão.'; } }
   }
   function showRoute(route, focus = false) {
-    state.route = route;
-    const radar = route === 'radar';
-    if (route === 'highlights' || route === 'alerts') state.stage = 'highlight';
+    state.route = route === 'radar' ? 'radar' : 'opportunities';
+    state.stage = 'base';
+    const radar = state.route === 'radar';
     if (radar) { state.generation++; state.busy = false; }
     if ($('#radar-view')) $('#radar-view').hidden = !radar;
     else radarSections.forEach((section) => { section.hidden = !radar; });
     feedSection.hidden = radar;
     closeFilter(false); closeSettings(false);
-    document.querySelectorAll('[data-route]').forEach((link) => { const current = link.dataset.route === route; link.classList.toggle('active', current || link.dataset.route === 'opportunities' && !radar); if (current || link.dataset.route === 'opportunities' && !radar) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); });
-    const title = state.stage === 'highlight' ? 'Destaques' : state.stage === 'relevant' ? 'Relevantes' : routeTitles[route] || 'Funil';
-    document.title = `${title} | Radar de Oportunidades`;
-    $('#feed-title').textContent = state.route === 'opportunities' ? 'Funil' : title;
-    document.querySelectorAll('[data-stage]').forEach((tab) => {
-      const active = tab.dataset.stage === state.stage;
-      tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active));
+    document.querySelectorAll('[data-route]').forEach((link) => {
+      const current = link.dataset.route === state.route || link.dataset.route === 'opportunities' && !radar;
+      link.classList.toggle('active', current);
+      if (current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
     });
-    $('#highlight-groups').hidden = state.stage !== 'highlight';
-    $('#ai-config').hidden = state.stage !== 'highlight';
+    document.title = `${radar ? 'Radar diário' : 'Funil'} | Radar de Oportunidades`;
+    $('#feed-title').textContent = state.route === 'opportunities' ? 'Funil' : 'Radar diário';
     state.observer?.disconnect();
     if (!radar && state.filter) { populateForm(); renderFeed(); }
     else if (!radar) $('#feed').innerHTML = '<p class="empty-state">O catálogo local ainda está sendo montado. Os registros aparecerão automaticamente após a importação em segundo plano.</p>';
-    if (focus) { const heading = radar ? $('.intro h1') : $('#feed-title'); heading.tabIndex = -1; heading.focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: 'instant' }); }
+    if (focus) {
+      const heading = radar ? $('.intro h1') : $('#feed-title');
+      heading.tabIndex = -1; heading.focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: 'instant' });
+    }
   }
   async function start() {
     if (state.bootstrapping) return;
     state.bootstrapping = true;
     $('#refresh-data').disabled = true;
     try {
-      const meta = await api('bootstrap');
+      const [meta, related, config] = await Promise.all([api('bootstrap'), api('related-config'), api('funnel-config')]);
       renderMetadata(meta);
+      state.relatedConfig = related;
+      state.relatedDraft = related.conditions || [];
+      state.config = config;
       if (!state.filter && meta.defaultStart && meta.last) state.filter = { start: meta.defaultStart, end: meta.last, query: '', view: 'all', area: '', uf: '' };
       if (state.filter) populateForm();
       $('#filter-toggle').disabled = !meta.last;
@@ -455,48 +575,38 @@
   window.setInterval(pollCollectorStatus, 30000);
   pollPipelineStatus();
   window.setInterval(pollPipelineStatus, 15000);
-  $('#profile-toggle')?.addEventListener('click', () => { if (!$('#settings-panel').hidden) return closeSettings(); closeFilter(false); $('#settings-panel').hidden = false; $('#profile-toggle').setAttribute('aria-expanded', 'true'); $('#settings-close').focus(); });
+  window.setInterval(pollRelatedConfiguration, 2500);
+
+  $('#profile-toggle')?.addEventListener('click', () => {
+    if (!$('#settings-panel').hidden) return closeSettings();
+    closeFilter(false); $('#settings-panel').hidden = false;
+    $('#profile-toggle').setAttribute('aria-expanded', 'true'); $('#settings-close').focus();
+  });
   $('#settings-close')?.addEventListener('click', () => closeSettings());
-  $('#settings-panel')?.addEventListener('change', (event) => { if (['theme', 'palette'].includes(event.target.name)) applyAppearance({ ...appearance, [event.target.name]: event.target.value }, true); });
-  $('#filter-toggle').addEventListener('click', () => { if (!$('#filter-panel').hidden) return closeFilter(); closeSettings(false); populateForm(); $('#filter-panel').hidden = false; $('#filter-toggle').setAttribute('aria-expanded', 'true'); $('#query').focus(); });
+  $('#settings-panel')?.addEventListener('change', (event) => {
+    if (['theme', 'palette'].includes(event.target.name)) applyAppearance({ ...appearance, [event.target.name]: event.target.value }, true);
+  });
+  $('#filter-toggle').addEventListener('click', () => {
+    if (!$('#filter-panel').hidden) return closeFilter();
+    closeSettings(false); populateForm(); $('#filter-panel').hidden = false;
+    $('#filter-toggle').setAttribute('aria-expanded', 'true'); $('#query').focus();
+  });
   $('#filter-close').addEventListener('click', () => closeFilter());
-  $('#filter-form').addEventListener('submit', (event) => {
-    event.preventDefault(); if (!state.meta) return;
-    const start = $('#date-start').value, end = $('#date-end').value;
-    if (!start || !end || start > end) { $('#filter-error').textContent = 'Informe um período válido, com início anterior ou igual ao fim.'; return; }
-    state.filter = { start, end, query: $('#query').value.trim(), view: $('#filter-view').value, area: $('#filter-area').value, uf: $('#filter-uf').value };
-    if (['alerts', 'highlights'].includes(state.route)) { history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); } else renderFeed();
-    closeFilter();
-  });
-  $('#filter-reset').addEventListener('click', () => { if (!state.meta) return; state.filter = { start: state.meta.defaultStart, end: state.meta.last, query: '', view: 'all', area: '', uf: '' }; history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); closeFilter(); });
-  document.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => { if (!state.meta) return; $('#date-start').value = [state.meta.first, shifted(state.meta.last, 1 - Number(button.dataset.preset))].sort().at(-1); $('#date-end').value = state.meta.last; }));
-  $('#refresh-data').addEventListener('click', start);
-  $('#load-more').addEventListener('click', appendDays);
-  $('#funnel-tabs').addEventListener('click', (event) => {
-    const tab = event.target.closest('[data-stage]'); if (!tab) return;
-    state.stage = tab.dataset.stage; state.route = 'opportunities';
-    history.replaceState(null, '', routes.opportunities); showRoute('opportunities', true);
-  });
-  $('#funnel-tabs').addEventListener('keydown', (event) => {
-    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    const tabs = [...document.querySelectorAll('#funnel-tabs [data-stage]')], current = tabs.indexOf(event.target.closest('[data-stage]'));
-    if (current < 0) return;
-    event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-    tabs[next].focus(); tabs[next].click();
-  });
-  $('#ai-threshold').addEventListener('input', () => { $('#ai-threshold-value').value = $('#ai-threshold').value; $('#ai-threshold-value').textContent = $('#ai-threshold').value; });
-  $('#save-ai-config').addEventListener('click', saveFunnelConfig);
   $('#filter-form').addEventListener('submit', (event) => {
     event.preventDefault(); if (!state.meta?.last) return;
     const start = $('#date-start').value, end = $('#date-end').value;
-    if (!start || !end || start > end) { $('#filter-error').textContent = 'Informe um período válido, com início anterior ou igual ao fim.'; return; }
+    if (!start || !end || start > end) {
+      $('#filter-error').textContent = 'Informe um período válido, com início anterior ou igual ao fim.'; return;
+    }
     state.filter = { start, end, query: $('#query').value.trim(), view: 'all', area: $('#filter-area').value, uf: $('#filter-uf').value };
-    renderFeed(); closeFilter();
+    if (state.route !== 'opportunities') { history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); }
+    else renderFeed();
+    closeFilter();
   });
   $('#filter-reset').addEventListener('click', () => {
     if (!state.meta?.defaultStart || !state.meta?.last) return;
     state.filter = { start: state.meta.defaultStart, end: state.meta.last, query: '', view: 'all', area: '', uf: '' };
-    showRoute('opportunities'); closeFilter();
+    history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); closeFilter();
   });
   document.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => {
     if (!state.meta?.first || !state.meta?.last) return;
@@ -505,28 +615,120 @@
   }));
   $('#refresh-data').addEventListener('click', start);
   $('#load-more').addEventListener('click', appendDays);
+
+  feedSection.addEventListener('input', (event) => {
+    if (event.target.matches('[data-condition-value]')) syncRelatedDraft(event.target.closest('form'));
+    if (event.target.matches('[data-ai-threshold]')) {
+      const output = event.target.closest('[data-day]').querySelector('[data-ai-threshold-value]');
+      output.value = event.target.value; output.textContent = event.target.value;
+    }
+  });
+  feedSection.addEventListener('change', (event) => {
+    if (event.target.matches('[data-condition-join], [data-condition-operator]')) syncRelatedDraft(event.target.closest('form'));
+  });
+  feedSection.addEventListener('focusin', (event) => {
+    const target = event.target;
+    state.lastFocusTarget = target.id || target.getAttribute('aria-label') || target.dataset.dayStage || target.dataset.conditionOperator || target.dataset.conditionJoin || target.dataset.conditionValue || target.tagName.toLowerCase();
+  });
+  feedSection.addEventListener('pointerover', (event) => {
+    const target = event.target.closest('[data-day-stage], [data-detail], [data-condition-row], [data-chat-question], [data-ai-prompt], [data-ai-threshold]');
+    if (!target) return;
+    const day = target.closest('[data-day]')?.dataset.day || '';
+    const kind = target.dataset.dayStage ? `aba ${target.dataset.dayStage}`
+      : target.dataset.detail ? `registro ${target.dataset.detail}`
+        : target.dataset.conditionRow !== undefined ? `condição ${Number(target.dataset.conditionRow) + 1}`
+          : target.id || target.tagName.toLowerCase();
+    state.lastPointerTarget = `${day ? `${day} · ` : ''}${kind}`.slice(0, 160);
+  });
+  feedSection.addEventListener('submit', async (event) => {
+    const relatedForm = event.target.closest('[data-related-form]');
+    if (relatedForm) {
+      event.preventDefault();
+      await saveRelatedConfiguration(relatedForm);
+      return;
+    }
+    const chatForm = event.target.closest('[data-chat-form]');
+    if (chatForm) {
+      event.preventDefault();
+      await submitChat(chatForm);
+    }
+  });
+  feedSection.addEventListener('keydown', (event) => {
+    const tab = event.target.closest('[role="tab"][data-day-stage]');
+    if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const tabs = [...tab.closest('[role="tablist"]').querySelectorAll('[data-day-stage]')];
+    const index = tabs.indexOf(tab);
+    const nextIndex = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+    event.preventDefault(); tabs[nextIndex].click();
+  });
   feedSection.addEventListener('click', (event) => {
     const button = event.target.closest('button'); if (!button) return;
     if (button.hasAttribute('data-refresh')) return start();
-    if (button.dataset.detail) return showDetails(button.dataset.detail, button.dataset.source === 'true', button);
-    if (button.dataset.outcomeRetry) return loadOutcome(button.dataset.outcomeRetry);
-    if (button.dataset.outcomePage) {
-      const group = button.dataset.outcomeGroup, current = outcomeState(group), pages = Math.ceil(current.total / 20);
-      current.page = Math.max(0, Math.min(pages - 1, current.page + (button.dataset.outcomePage === 'next' ? 1 : -1)));
-      return loadOutcome(group);
+    const card = button.closest('[data-day]');
+    const day = card && state.days.find((entry) => entry.date === card.dataset.day);
+    const current = day && dayState(day.date);
+    if (button.dataset.detail) {
+      if (current) current.focusedRecordId = button.dataset.detail;
+      state.lastFocusTarget = 'detalhes do registro';
+      return showDetails(button.dataset.detail, button.dataset.source === 'true', button);
     }
-    const card = button.closest('[data-day]'); if (!card) return;
-    const day = state.days.find((entry) => entry.date === card.dataset.day); if (!day) return;
-    const current = dayState(day.date); let focus;
-    if (button.hasAttribute('data-expand')) { current.expanded = !current.expanded; current.page = 0; focus = '[data-expand]'; }
-    else if (button.dataset.page) { const pages = Math.ceil(day.total / (current.expanded ? 100 : 20)); current.page = Math.max(0, Math.min(pages - 1, current.page + (button.dataset.page === 'next' ? 1 : -1))); focus = `[data-page="${button.dataset.page}"]:not(:disabled)`; }
-    else if (!button.hasAttribute('data-retry')) return;
-    loadDay(day, focus);
-  });  $('#dialog-close').addEventListener('click', () => $('#details').close());
+    if (button.hasAttribute('data-add-condition')) {
+      if ((state.relatedDraft || []).length >= 12) {
+        const status = card.querySelector('[data-related-status]');
+        if (status) status.textContent = 'Limite de 12 condições atingido.';
+        return;
+      }
+      const draft = state.relatedDraft || state.relatedConfig?.conditions || [];
+      state.relatedDraft = [...draft, { operator: 'contains', value: '', join: 'and' }];
+      if (current) { replaceDay(day, `[data-condition-value]:last-of-type`); }
+      card.querySelector('[data-condition-value]:last-of-type')?.focus();
+      return;
+    }
+    if (button.hasAttribute('data-remove-condition')) {
+      const index = Number(button.closest('[data-condition-row]').dataset.conditionRow);
+      const form = button.closest('form'); syncRelatedDraft(form);
+      state.relatedDraft.splice(index, 1);
+      if (current) replaceDay(day, '[data-add-condition]');
+      return;
+    }
+    if (!current || !day) return;
+    if (button.dataset.dayStage) {
+      current.stage = button.dataset.dayStage;
+      if (current.stage === 'ai') loadAiDay(day, `[data-day-stage="ai"]`);
+      else loadDay(day, `[data-day-stage="${current.stage}"]`);
+      return;
+    }
+    if (button.hasAttribute('data-ai-save')) return saveFunnelConfig(button);
+    if (button.dataset.page || button.hasAttribute('data-expand') || button.hasAttribute('data-retry')) {
+      if (current.stage === 'ai') return loadAiDay(day, '[data-retry]');
+      const view = viewState(day, current.stage);
+      const total = current.stage === 'data' ? day.total : current.stage === 'related' ? day.related || 0 : day.relevant || 0;
+      const limit = view.expanded ? 100 : 20;
+      const pages = Math.max(1, Math.ceil(total / limit));
+      if (button.hasAttribute('data-expand')) { view.expanded = !view.expanded; view.page = 0; return loadDay(day, '[data-expand]'); }
+      if (button.dataset.page) {
+        view.page = Math.max(0, Math.min(pages - 1, view.page + (button.dataset.page === 'next' ? 1 : -1)));
+        return loadDay(day, `[data-page="${button.dataset.page}"]:not(:disabled)`);
+      }
+      return loadDay(day);
+    }
+  });
+
+  $('#dialog-close').addEventListener('click', () => $('#details').close());
   $('#details').addEventListener('close', () => { state.detailRequest++; if (state.opener?.isConnected) state.opener.focus(); });
-  document.addEventListener('keydown', (event) => { if (event.key !== 'Escape' || $('#details').open) return; if (!$('#filter-panel').hidden) closeFilter(); if ($('#settings-panel') && !$('#settings-panel').hidden) closeSettings(); });
-  document.addEventListener('click', (event) => { if (!$('#filter-panel').hidden && !event.target.closest('.filter-wrap')) closeFilter(false); if ($('#settings-panel') && !$('#settings-panel').hidden && !event.target.closest('.profile-area')) closeSettings(false); });
-  document.querySelectorAll('[data-route]').forEach((link) => link.addEventListener('click', (event) => { event.preventDefault(); const route = link.dataset.route; if (route === 'opportunities') state.stage = 'base'; history.pushState(null, '', routes[route]); showRoute(route, true); }));
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || $('#details').open) return;
+    if (!$('#filter-panel').hidden) closeFilter();
+    if ($('#settings-panel') && !$('#settings-panel').hidden) closeSettings();
+  });
+  document.addEventListener('click', (event) => {
+    if (!$('#filter-panel').hidden && !event.target.closest('.filter-wrap')) closeFilter(false);
+    if ($('#settings-panel') && !$('#settings-panel').hidden && !event.target.closest('.profile-area')) closeSettings(false);
+  });
+  document.querySelectorAll('[data-route]').forEach((link) => link.addEventListener('click', (event) => {
+    event.preventDefault(); const route = link.dataset.route === 'radar' ? 'radar' : 'opportunities';
+    history.pushState(null, '', routes[route]); showRoute(route, true);
+  }));
   window.addEventListener('hashchange', () => showRoute(routeFromHash(), true));
   showRoute(routeFromHash());
   start();

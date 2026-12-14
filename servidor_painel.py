@@ -14,6 +14,7 @@ import re
 import sqlite3
 import threading
 import unicodedata
+import uuid
 from urllib.parse import parse_qs, urlsplit
 
 import coletor_pncp as collector
@@ -108,12 +109,29 @@ class Profile:
                                  r'catraca|fechadura|frequencia facial|videomonitoramento|'
                                  r'licitante.{0,80}(certificado|assinatura)|'
                                  r'(certificado|assinatura).{0,80}(licitante|proponente)', context))
+        caution_reason = 'Sinal textual com ressalva de escopo; revisar antes de considerar aderente.'
+        area_ids = {area['id'] for area in areas}
+        credential_context = bool(re.search(
+            r'verifiable credentials?|credenciais verificaveis|mdoc|mdl|openid4vci|openid4vp|sd-jwt vc|'
+            r'verificador|verifier|credencial|credential|emissor|issuer|identidade digital|carteira de identidade',
+            context))
+        technical_credential_hint = bool(re.search(r'\b(nfc|ble)\b|qr autenticado', context))
+        if '13' in area_ids and technical_credential_hint and not credential_context:
+            caution = True
+            caution_reason = ('Tecnologia NFC/BLE/QR sem contexto explícito de credencial verificável; '
+                              'validar a finalidade antes de considerar aderente.')
+        if '07' in area_ids and re.search(
+                r'certificado(?:s)?(?:\W+\w+){0,6}\W+(?:unitari[oa]s?|baixo valor|baixo custo)|'
+                r'(?:unitari[oa]s?|baixo valor|baixo custo)(?:\W+\w+){0,6}\W+certificado(?:s)?', context):
+            caution = True
+            caution_reason = ('Certificado unitário ou de baixo valor segue ressalva do perfil; '
+                              'confirmar se integra uma infraestrutura estratégica.')
         # Sinal no objeto sem ressalva é evidência direta; sinal apenas no
         # complemento, ou acompanhado de ressalva conhecida, exige revisão.
         direct = bool(matches)
         status = ('insufficient' if caution or not direct else 'potential') if areas else 'pending'
         reason = ('Nenhum termo do perfil localizado; não avançou na triagem textual.' if not areas else
-                  'Sinal textual com ressalva de escopo; revisar antes de considerar aderente.' if caution else
+                  caution_reason if caution else
                   'Sinal localizado apenas na informação complementar; revisar o contexto do objeto.' if not direct else
                   'Sinal textual direto no objeto; conferir os limites da categoria e os documentos.')
         return {'status': status,
@@ -318,6 +336,21 @@ class Repository:
         configuration['aiEnabled'] = bool(self.pipeline_status().get('ai_enabled', False))
         return configuration
 
+    def related_configuration(self):
+        if not self.catalog:
+            return {'conditions': [], 'configured': False, 'matched': 0, 'total': 0, 'cursor': 0, 'complete': True}
+        return self.catalog.related_configuration()
+
+    def ai_report(self, day):
+        if not self.catalog:
+            raise RuntimeError('Catálogo local indisponível.')
+        return self.catalog.ai_report(day)
+
+    def chat_history(self, conversation_id, day):
+        if not self.catalog:
+            return []
+        return self.catalog.chat_history(conversation_id, day)
+
     def records(self, args):
         if self.catalog:
             if args.get('uf') and args['uf'] not in STATES:
@@ -432,6 +465,18 @@ class Handler(SimpleHTTPRequestHandler):
                 result = self.repository.pipeline_status()
             elif url.path == '/api/funnel-config':
                 result = self.repository.funnel_configuration()
+            elif url.path == '/api/related-config':
+                result = self.repository.related_configuration()
+            elif url.path == '/api/ai-report':
+                result = self.repository.ai_report(args.get('day', ''))
+            elif url.path == '/api/ai-chat':
+                day, conversation_id = args.get('day', ''), args.get('conversationId', '')
+                self.repository.catalog._day_bounds(day)
+                if conversation_id and not re.fullmatch(r'[a-f0-9]{32}', conversation_id):
+                    raise ValueError('Identificador da conversa inválido.')
+                result = {'day': day, 'conversationId': conversation_id,
+                          'messages': self.repository.chat_history(conversation_id, day) if conversation_id else [],
+                          'aiEnabled': bool(self.repository.pipeline_status().get('ai_enabled', False))}
             else:
                 self.json_response({'error': 'Rota não encontrada.'}, 404)
                 return
@@ -446,7 +491,8 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         url = urlsplit(self.path)
-        if url.path not in {'/api/collector/pause', '/api/collector/resume', '/api/funnel-config'}:
+        if url.path not in {'/api/collector/pause', '/api/collector/resume',
+                            '/api/funnel-config', '/api/related-config', '/api/ai-chat'}:
             self.json_response({'error': 'Rota não encontrada.'}, 404)
             return
         origin = self.headers.get('Origin')
@@ -454,16 +500,63 @@ class Handler(SimpleHTTPRequestHandler):
         if origin and origin != allowed_origin:
             self.json_response({'error': 'Origem não autorizada.'}, 403)
             return
-        if url.path == '/api/funnel-config':
+        if url.path in {'/api/funnel-config', '/api/related-config', '/api/ai-chat'}:
             try:
                 length = int(self.headers.get('Content-Length', '0'))
-                if length < 1 or length > 12000:
+                max_length = 16000 if url.path == '/api/ai-chat' else 12000
+                if length < 1 or length > max_length:
                     raise ValueError('Tamanho de configuração inválido.')
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError('Configuração inválida.')
-                result = self.repository.catalog.save_configuration(body.get('prompt'), body.get('threshold'))
-                result['aiEnabled'] = bool(self.repository.pipeline_status().get('ai_enabled', False))
+                if url.path == '/api/funnel-config':
+                    result = self.repository.catalog.save_configuration(body.get('prompt'), body.get('threshold'))
+                    result['aiEnabled'] = bool(self.repository.pipeline_status().get('ai_enabled', False))
+                elif url.path == '/api/related-config':
+                    result = self.repository.catalog.save_related_configuration(body.get('conditions'))
+                else:
+                    status = self.repository.pipeline_status()
+                    if not status.get('ai_enabled'):
+                        self.json_response({'error': 'Chamadas de IA estão desativadas no servidor.'}, 503)
+                        return
+                    question = body.get('question')
+                    day = body.get('day')
+                    if not isinstance(question, str) or not question.strip() or len(question) > 4000:
+                        raise ValueError('A pergunta deve ter de 1 a 4.000 caracteres.')
+                    start, _ = self.repository.catalog._day_bounds(day)
+                    raw_context = body.get('context') if isinstance(body.get('context'), dict) else {}
+                    stage = raw_context.get('stage', 'ai')
+                    if stage not in ('data', 'related', 'relevant', 'attention', 'ai'):
+                        raise ValueError('A aba informada é inválida.')
+                    selected_id = raw_context.get('recordId')
+                    if selected_id is not None and (not isinstance(selected_id, str) or len(selected_id) > 100):
+                        raise ValueError('O registro selecionado é inválido.')
+                    conversation_id = body.get('conversationId') or uuid.uuid4().hex
+                    if not isinstance(conversation_id, str) or not re.fullmatch(r'[a-f0-9]{32}', conversation_id):
+                        raise ValueError('Identificador da conversa inválido.')
+                    filters = raw_context.get('filters') if isinstance(raw_context.get('filters'), dict) else {}
+                    filters = {key: str(filters.get(key, ''))[:200] for key in ('query', 'start', 'end', 'area', 'uf')}
+                    records = self.repository.catalog.chat_context(start, question.strip(), selected_id, stage,
+                                                                   filters=filters)
+                    if selected_id and not records:
+                        raise ValueError('O registro selecionado não pertence ao dia ou à aba atual.')
+                    focus = raw_context.get('focus')
+                    focus = focus[:80] if isinstance(focus, str) else ''
+                    pointer = raw_context.get('pointer')
+                    pointer = pointer[:160] if isinstance(pointer, str) else ''
+                    ui_context = {'day': start, 'stage': stage, 'focus': focus,
+                                  'pointer': pointer,
+                                  'caret': raw_context.get('caret') if type(raw_context.get('caret')) is int else None,
+                                  'filters': filters, 'question': question.strip(), 'records': records}
+                    history = self.repository.catalog.chat_history(conversation_id, start)
+                    prompt = self.repository.catalog.configuration()['prompt']
+                    provider = getattr(self, 'ai_provider', None)
+                    if provider is None:
+                        raise RuntimeError('Provedor de IA indisponível.')
+                    answer = provider.chat(prompt, history, ui_context)
+                    self.repository.catalog.save_chat_exchange(conversation_id, start,
+                                                               question.strip(), answer, ui_context)
+                    result = {'conversationId': conversation_id, 'answer': answer}
                 self.json_response(result)
             except (ValueError, json.JSONDecodeError) as error:
                 self.json_response({'error': str(error)}, 400)
@@ -640,6 +733,7 @@ def main():
     pipeline = PipelineWorker(catalog, DATABASE_PATHS,
                               lambda: Repository(databases=DATABASE_PATHS).profile(),
                               ai_enabled=args.habilitar_ia)
+    Handler.ai_provider = pipeline.ai_provider
     Handler.repository = Repository(databases=DATABASE_PATHS, catalog=catalog,
                                     pipeline_status=pipeline.status)
     supervisor = CollectorSupervisor()
