@@ -188,7 +188,7 @@ h1 { font-size:calc(25px + 1pt); line-height:1.25; letter-spacing:-.03em; margin
 .text-button { border:0; background:transparent; color:var(--muted); min-height:40px; padding:0 4px; font-size:calc(12px + 1pt); }
 .primary-button { border:0; border-radius:6px; background:var(--accent); color:var(--on-accent); min-height:40px; padding:0 14px; font-weight:700; font-size:calc(12px + 1pt); }
 .filter-summary { display:flex; justify-content:space-between; gap:14px; color:var(--muted); font-size:calc(12px + 1pt); margin:12px 1px 10px; }
-.feed { display:grid; gap:12px; }
+.feed { margin-top:20px; display:grid; gap:12px; }
 .day-card { overflow:hidden; }
 .day-head { padding:13px 16px 0; display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
 .day-title { display:flex; align-items:center; gap:9px; }
