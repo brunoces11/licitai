@@ -207,6 +207,13 @@
   function dateTabLabel(date) {
     return human(date, { day: '2-digit', month: 'short', year: '2-digit' }).replace(/\./g, '').toUpperCase();
   }
+  function compactDataTabDate(date) {
+    const parts = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', day: '2-digit', month: 'short', year: '2-digit' })
+      .formatToParts(new Date(`${date.slice(0, 10)}T12:00:00Z`));
+    return parts.filter(({ type }) => ['day', 'month', 'year'].includes(type))
+      .map(({ type, value }) => type === 'month' ? value.replaceAll('.', '').toUpperCase() : value)
+      .join('');
+  }
   function relatedEditor(day) {
     const config = state.relatedConfig;
     const pending = config?.configured && !config.complete;
@@ -236,7 +243,7 @@
     const s = dayState(day.date), stage = s.stage;
     const data = viewState(day, stage);
     const counts = { data: day.total, related: day.related || 0, relevant: day.relevant || 0, ai: day.ai || 0 };
-    const tabs = [['data', dateTabLabel(day.date), counts.data], ['related', 'Relacionados', counts.related], ['relevant', 'Relevante', counts.relevant], ['ai', 'IA', counts.ai]]
+    const tabs = [['data', compactDataTabDate(day.date), counts.data], ['related', 'Relacionados', counts.related], ['relevant', 'Relevante', counts.relevant], ['ai', 'IA', counts.ai]]
       .map(([key, title, count]) => `<button type="button" id="tab-${day.date}-${key}" role="tab" class="day-tab ${stage === key ? 'active' : ''}" data-day-stage="${key}" aria-selected="${stage === key}" aria-controls="panel-${day.date}">${esc(title)} <span class="day-tab-count">${number.format(count)}</span></button>`).join('');
     let content = '';
     let footer = '';
