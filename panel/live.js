@@ -209,11 +209,10 @@
   }
   function conditionRows(day) {
     const conditions = state.relatedDraft || state.relatedConfig?.conditions || [];
-    const rows = conditions.length ? conditions : [{ operator: 'contains', value: '', join: 'and' }];
-    return rows.map((condition, index) => {
-      const prefix = `related-${day.date}-${index}`;
-      return `<div class="related-condition" data-condition-row="${index}">${index ? `<label class="sr-only" for="${prefix}-join">Conector da condição ${index + 1}</label><select id="${prefix}-join" data-condition-join aria-label="Conector antes da condição ${index + 1}"><option value="and" ${condition.join === 'and' ? 'selected' : ''}>E</option><option value="or" ${condition.join === 'or' ? 'selected' : ''}>OU</option></select>` : '<span class="related-first-join" aria-hidden="true">Onde</span>'}<label class="sr-only" for="${prefix}-op">Operador da condição ${index + 1}</label><select id="${prefix}-op" data-condition-operator aria-label="Operador da condição ${index + 1}"><option value="contains" ${condition.operator === 'contains' ? 'selected' : ''}>Contém</option><option value="not_contains" ${condition.operator === 'not_contains' ? 'selected' : ''}>Não contém</option></select><label class="sr-only" for="${prefix}-value">Termo da condição ${index + 1}</label><input id="${prefix}-value" data-condition-value maxlength="120" value="${esc(condition.value)}" placeholder="Digite palavra ou expressão" required>${index ? `<button type="button" class="day-action related-remove" data-remove-condition aria-label="Remover condição ${index + 1}">Remover</button>` : ''}</div>`;
-    }).join('');
+    const contains = conditions.filter((condition) => condition.operator === 'contains').map((condition) => condition.value);
+    const excludes = conditions.filter((condition) => condition.operator === 'not_contains').map((condition) => condition.value);
+    const prefix = `related-${day.date}`;
+    return `<div class="related-term-row"><label for="${prefix}-contains">Contém</label><input id="${prefix}-contains" data-related-contains maxlength="1500" value="${esc(contains.join(', '))}" placeholder="Separe os termos por vírgula" autocomplete="off"></div><div class="related-term-row"><label for="${prefix}-excludes">Não contém</label><input id="${prefix}-excludes" data-related-excludes maxlength="1500" value="${esc(excludes.join(', '))}" placeholder="Opcional · separe os termos por vírgula" autocomplete="off"></div>`;
   }
   function dateTabLabel(date) {
     return human(date, { day: '2-digit', month: 'short', year: '2-digit' }).replace(/\./g, '').toUpperCase();
@@ -221,10 +220,10 @@
   function relatedEditor(day) {
     const config = state.relatedConfig;
     const pending = config?.configured && !config.complete;
-    const note = !config?.configured ? 'Defina as condições e execute para classificar os registros.'
+    const note = !config?.configured ? 'Defina os termos e execute para classificar os registros.'
       : pending ? `Aplicando ao histórico · ${number.format(config.cursor || 0)} percorridos; ${number.format(config.matched || 0)} relacionados até agora.`
       : `Filtro salvo · ${number.format(config.matched || 0)} relacionados; ${number.format(config.attention || 0)} quase aderentes com sinal do perfil.`;
-    return `<section class="related-editor" aria-label="Filtro global de relacionados"><div class="related-editor-head"><div><strong>Filtro de Relacionados</strong><p>Global · objeto, complemento, órgão, município e UF</p></div><button type="button" class="day-action" data-add-condition>+ Condição</button></div><form data-related-form="${esc(day.date)}"><div class="related-condition-list">${conditionRows(day)}</div><p class="related-logic-note">Condições avaliadas na ordem exibida; E/OU é aplicado da esquerda para a direita.</p><div class="related-editor-foot"><p class="settings-note" data-related-status role="status">${esc(note)}</p><button class="primary-button" type="submit" data-related-submit>Executar</button></div></form></section>`;
+    return `<section class="related-editor" aria-label="Filtro global de relacionados"><div class="related-editor-head"><div><strong>Filtro de Relacionados</strong><p>Global · objeto, complemento, órgão, município e UF</p></div></div><form data-related-form="${esc(day.date)}"><div class="related-condition-list">${conditionRows(day)}</div><p class="related-logic-note">Contém aceita qualquer termo; Não contém exclui se qualquer termo aparecer. Separe por vírgula (até 12 termos).</p><div class="related-editor-foot"><p class="settings-note" data-related-status role="status">${esc(note)}</p><button class="primary-button" type="submit" data-related-submit>Executar</button></div></form></section>`;
   }
   function aiHtml(day) {
     const s = dayState(day.date), report = s.report;
@@ -321,16 +320,30 @@
   }
   function syncRelatedDraft(form) {
     if (!form) return;
-    state.relatedDraft = [...form.querySelectorAll('[data-condition-row]')].map((row, index) => ({
-      operator: row.querySelector('[data-condition-operator]')?.value || 'contains',
-      value: row.querySelector('[data-condition-value]')?.value || '',
-      join: index ? row.querySelector('[data-condition-join]')?.value || 'and' : 'and',
-    }));
+    const splitTerms = (selector) => (form.querySelector(selector)?.value || '').split(',').map((term) => term.trim()).filter(Boolean);
+    const contains = splitTerms('[data-related-contains]');
+    const excludes = splitTerms('[data-related-excludes]');
+    state.relatedDraft = [
+      ...contains.map((value, index) => ({ operator: 'contains', value, join: index ? 'or' : 'and' })),
+      ...excludes.map((value) => ({ operator: 'not_contains', value, join: 'and' })),
+    ];
   }
   async function saveRelatedConfiguration(form) {
     syncRelatedDraft(form);
     const button = form.querySelector('[data-related-submit]');
     const status = form.querySelector('[data-related-status]');
+    if (!state.relatedDraft.some((condition) => condition.operator === 'contains')) {
+      if (status) status.textContent = 'Informe ao menos um termo em Contém.';
+      return;
+    }
+    if (state.relatedDraft.length > 12) {
+      if (status) status.textContent = 'Use no máximo 12 termos, somando Contém e Não contém.';
+      return;
+    }
+    if (state.relatedDraft.some((condition) => condition.value.length > 120)) {
+      if (status) status.textContent = 'Cada termo pode ter até 120 caracteres.';
+      return;
+    }
     button.disabled = true;
     if (status) status.textContent = 'Salvando o filtro e iniciando aplicação ao histórico…';
     try {
@@ -617,21 +630,18 @@
   $('#load-more').addEventListener('click', appendDays);
 
   feedSection.addEventListener('input', (event) => {
-    if (event.target.matches('[data-condition-value]')) syncRelatedDraft(event.target.closest('form'));
+    if (event.target.matches('[data-related-contains], [data-related-excludes]')) syncRelatedDraft(event.target.closest('form'));
     if (event.target.matches('[data-ai-threshold]')) {
       const output = event.target.closest('[data-day]').querySelector('[data-ai-threshold-value]');
       output.value = event.target.value; output.textContent = event.target.value;
     }
-  });
-  feedSection.addEventListener('change', (event) => {
-    if (event.target.matches('[data-condition-join], [data-condition-operator]')) syncRelatedDraft(event.target.closest('form'));
   });
   feedSection.addEventListener('focusin', (event) => {
     const target = event.target;
     state.lastFocusTarget = target.id || target.getAttribute('aria-label') || target.dataset.dayStage || target.dataset.conditionOperator || target.dataset.conditionJoin || target.dataset.conditionValue || target.tagName.toLowerCase();
   });
   feedSection.addEventListener('pointerover', (event) => {
-    const target = event.target.closest('[data-day-stage], [data-detail], [data-condition-row], [data-chat-question], [data-ai-prompt], [data-ai-threshold]');
+    const target = event.target.closest('[data-day-stage], [data-detail], [data-related-contains], [data-related-excludes], [data-chat-question], [data-ai-prompt], [data-ai-threshold]');
     if (!target) return;
     const day = target.closest('[data-day]')?.dataset.day || '';
     const kind = target.dataset.dayStage ? `aba ${target.dataset.dayStage}`
@@ -671,25 +681,6 @@
       if (current) current.focusedRecordId = button.dataset.detail;
       state.lastFocusTarget = 'detalhes do registro';
       return showDetails(button.dataset.detail, button.dataset.source === 'true', button);
-    }
-    if (button.hasAttribute('data-add-condition')) {
-      if ((state.relatedDraft || []).length >= 12) {
-        const status = card.querySelector('[data-related-status]');
-        if (status) status.textContent = 'Limite de 12 condições atingido.';
-        return;
-      }
-      const draft = state.relatedDraft || state.relatedConfig?.conditions || [];
-      state.relatedDraft = [...draft, { operator: 'contains', value: '', join: 'and' }];
-      if (current) { replaceDay(day, `[data-condition-value]:last-of-type`); }
-      card.querySelector('[data-condition-value]:last-of-type')?.focus();
-      return;
-    }
-    if (button.hasAttribute('data-remove-condition')) {
-      const index = Number(button.closest('[data-condition-row]').dataset.conditionRow);
-      const form = button.closest('form'); syncRelatedDraft(form);
-      state.relatedDraft.splice(index, 1);
-      if (current) replaceDay(day, '[data-add-condition]');
-      return;
     }
     if (!current || !day) return;
     if (button.dataset.dayStage) {
