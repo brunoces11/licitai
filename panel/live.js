@@ -76,14 +76,6 @@
       ? `Datas indexadas: ${ranges}. ${meta.pendingDays.length} base(s) ainda em importação. Atualizado em ${collected}. A triagem textual é exploratória e não confirma aderência nem situação atual.`
       : 'O catálogo local está sendo preparado em segundo plano; a tela exibirá os registros conforme os lotes forem persistidos.';
     if (meta.profileError) $('#partial-note').textContent += ` ${meta.profileError}`;
-    const pipeline = meta.pipeline || {};
-    $('#pipeline-note').textContent = pipeline.state === 'importing'
-      ? `Importação local em andamento · ${number.format(pipeline.imported || 0)} registros no catálogo.`
-      : pipeline.state === 'processing'
-        ? `Atualizando filtros e classificação em segundo plano · ${number.format(pipeline.related?.cursor || 0)} registros percorridos.`
-      : pipeline.state === 'error' ? `Processamento suspenso: ${pipeline.last_error || 'verifique o perfil.'}`
-      : meta.total ? 'Catálogo local persistido · consultar as abas não refaz a coleta nem chama a IA.'
-      : pipeline.message || 'Aguardando importação das bases locais.';
     const max = Math.max(...meta.week.map((day) => day.total), 1);
     $('#chart').innerHTML = meta.week.map((day) => {
       const coverage = day.coverage === 'complete' ? 'coleta marcada como concluída' : day.coverage === 'partial' ? 'coleta parcial' : 'cobertura não confirmada';
@@ -158,8 +150,6 @@
         const previous = state.meta.pipeline?.imported || 0;
         if (status.imported !== previous && Date.now() - pipelineRefreshAt > 15000) {
           pipelineRefreshAt = Date.now(); await start();
-        } else if (status.state === 'error') {
-          $('#pipeline-note').textContent = `Falha na indexação local: ${status.last_error || 'nova tentativa programada.'}`;
         }
       }
     } catch { /* O endpoint do pipeline pode ainda estar iniciando. */ }
@@ -459,14 +449,11 @@
     state.observer?.disconnect(); state.busy = false; state.shown = 0; state.days = []; state.dayStates.clear();
     $('#feed').innerHTML = '<p class="empty-state" role="status">Consultando o catálogo local…</p>';
     $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
-    $('#match-count').textContent = 'Consultando…';
     const filter = currentParams();
-    $('#feed-context').textContent = `${shortDate(filter.start)} a ${shortDate(filter.end)} · dados pré-processados por dia`;
     try {
       const result = await api('days', filter);
       if (generation !== state.generation) return;
       state.days = result.days;
-      $('#match-count').textContent = `${number.format(result.total)} registros nesta seleção`;
       if (!result.total) {
         $('#feed').innerHTML = '<p class="empty-state">Nenhuma publicação encontrada neste período e filtro.</p>';
         return;
@@ -475,7 +462,6 @@
       await appendDays();
     } catch (error) {
       if (generation !== state.generation) return;
-      $('#match-count').textContent = 'Consulta indisponível';
       $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
     }
   }
@@ -563,7 +549,6 @@
   async function start() {
     if (state.bootstrapping) return;
     state.bootstrapping = true;
-    $('#refresh-data').disabled = true;
     try {
       const [meta, related, config] = await Promise.all([api('bootstrap'), api('related-config'), api('funnel-config')]);
       renderMetadata(meta);
@@ -579,7 +564,7 @@
       $('#processed-count').textContent = 'Não foi possível consultar as bases';
       $('#partial-note').textContent = error.message;
       $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
-    } finally { state.bootstrapping = false; $('#refresh-data').disabled = false; }
+    } finally { state.bootstrapping = false; }
   }
 
   prepareInterface();
@@ -626,7 +611,6 @@
     $('#date-start').value = [state.meta.first, shifted(state.meta.last, 1 - Number(button.dataset.preset))].sort().at(-1);
     $('#date-end').value = state.meta.last;
   }));
-  $('#refresh-data').addEventListener('click', start);
   $('#load-more').addEventListener('click', appendDays);
 
   feedSection.addEventListener('input', (event) => {
