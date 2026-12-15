@@ -125,7 +125,7 @@ h1 { font-size:calc(25px + 1pt); line-height:1.25; letter-spacing:-.03em; margin
 .collector-status[data-state="erro"],.collector-status[data-state="offline"] { border-color:color-mix(in srgb,var(--contrast) 40%,transparent); color:var(--contrast); }
 .section-heading,.feed-heading { display:flex; justify-content:space-between; align-items:end; gap:16px; }
 .section-heading { margin-bottom:12px; }
-.feed-heading { margin-bottom:14.4px; }
+.feed-heading { margin-bottom:10.8px; }
 .overline { margin-bottom:4px; }
 .section-heading h2,.chart-card h2 { font-size:calc(16px + 1pt); line-height:22px; font-weight:600; }
 .heading-date { font-weight:400; color:var(--muted); font-size:calc(13px + 1pt); }
