@@ -12,7 +12,7 @@
   const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
-  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
@@ -149,7 +149,11 @@
       if (state.meta) {
         const previous = state.meta.pipeline?.imported || 0;
         if (status.imported !== previous && Date.now() - pipelineRefreshAt > 15000) {
-          pipelineRefreshAt = Date.now(); await start();
+          pipelineRefreshAt = Date.now();
+          const meta = await api('bootstrap');
+          renderMetadata(meta);
+          if (meta.last) renderCandidateCount(meta);
+          if (state.route === 'opportunities' && state.filter) renderFeed();
         }
       }
     } catch { /* O endpoint do pipeline pode ainda estar iniciando. */ }
@@ -267,10 +271,11 @@
     return `<article class="day-card" data-day="${esc(day.date)}" aria-busy="${stage !== 'ai' && data.loading}"><div class="day-tabs" role="tablist" aria-label="Resultados de ${esc(dateTabLabel(day.date))}">${tabs}</div><div class="day-panel" id="panel-${esc(day.date)}" role="tabpanel" aria-labelledby="tab-${esc(day.date)}-${stage}">${content}</div>${footer}</article>`;
   }
   function replaceDay(day, focus) {
-    const card = $(`[data-day="${day.date}"]`);
+    const root = state.renderTarget || $('#feed');
+    const card = root.querySelector(`[data-day="${day.date}"]`);
     if (!card) return;
     card.outerHTML = dayHtml(day);
-    if (focus) $(`[data-day="${day.date}"] ${focus}`)?.focus({ preventScroll: true });
+    if (focus) root.querySelector(`[data-day="${day.date}"] ${focus}`)?.focus({ preventScroll: true });
   }
   async function loadChat(day) {
     const s = dayState(day.date);
@@ -427,8 +432,9 @@
   }
   function observeEnd() {
     state.observer?.disconnect();
+    if (state.renderTarget) return;
     if (state.route === 'radar' || state.busy || state.shown >= state.days.length || !('IntersectionObserver' in window)) return;
-    const cards = $('#feed').querySelectorAll('.day-card');
+    const cards = (state.renderTarget || $('#feed')).querySelectorAll('.day-card');
     const target = cards[cards.length - 1];
     if (!target) return;
     state.observer = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) appendDays(); }, { rootMargin: '0px 0px 200px 0px' });
@@ -439,37 +445,51 @@
     state.busy = true; state.observer?.disconnect();
     const generation = state.generation, next = state.days.slice(state.shown, state.shown + 3);
     state.shown += next.length;
-    $('#feed').insertAdjacentHTML('beforeend', next.map(dayHtml).join(''));
-    $('#load-more').disabled = true;
+    (state.renderTarget || $('#feed')).insertAdjacentHTML('beforeend', next.map(dayHtml).join(''));
+    if (!state.renderTarget) $('#load-more').disabled = true;
     await Promise.all(next.map((day) => loadDay(day)));
     if (generation !== state.generation) return;
     state.busy = false;
-    $('#load-more').disabled = false;
-    $('#load-more').hidden = state.shown >= state.days.length;
-    $('#feed-end-text').hidden = !$('#load-more').hidden;
-    observeEnd();
+    if (!state.renderTarget) {
+      $('#load-more').disabled = false;
+      $('#load-more').hidden = state.shown >= state.days.length;
+      $('#feed-end-text').hidden = !$('#load-more').hidden;
+      observeEnd();
+    }
   }
   async function renderFeed() {
     if (!state.filter) return;
     const generation = ++state.generation;
     state.stage = 'base';
-    state.observer?.disconnect(); state.busy = false; state.shown = 0; state.days = []; state.dayStates.clear();
-    $('#feed').innerHTML = '<p class="empty-state" role="status">Consultando o catálogo local…</p>';
-    $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
+    state.observer?.disconnect(); state.busy = false; state.renderTarget = null;
     const filter = currentParams();
     try {
       const result = await api('days', filter);
       if (generation !== state.generation) return;
-      state.days = result.days;
+      state.days = result.days; state.dayStates.clear(); state.shown = 0; state.busy = false;
       if (!result.total) {
         $('#feed').innerHTML = '<p class="empty-state">Nenhuma publicação encontrada neste período e filtro.</p>';
+        $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
         return;
       }
-      $('#feed').innerHTML = '';
+      state.renderTarget = document.createElement('div');
       await appendDays();
+      if (generation !== state.generation) return;
+      $('#feed').innerHTML = state.renderTarget.innerHTML;
+      state.renderTarget = null;
+      $('#load-more').disabled = false;
+      $('#load-more').hidden = state.shown >= state.days.length;
+      $('#feed-end-text').hidden = !$('#load-more').hidden;
+      observeEnd();
     } catch (error) {
       if (generation !== state.generation) return;
-      $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
+      state.renderTarget = null;
+      state.busy = false;
+      if (!$('#feed').querySelector('[data-day], .empty-state')) {
+        $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
+      } else {
+        $('#partial-note').textContent = `A atualização do catálogo falhou; os dados exibidos foram mantidos. ${errorText(error)}`;
+      }
     }
   }
   function safeLink(value, label) {
@@ -570,7 +590,11 @@
     } catch (error) {
       $('#processed-count').textContent = 'Não foi possível consultar as bases';
       $('#partial-note').textContent = error.message;
-      $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
+      if (!$('#feed').querySelector('[data-day], .empty-state')) {
+        $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
+      } else {
+        $('#partial-note').textContent = `A consulta falhou; os dados exibidos foram mantidos. ${errorText(error)}`;
+      }
     } finally { state.bootstrapping = false; }
   }
 
