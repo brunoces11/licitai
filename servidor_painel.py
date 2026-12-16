@@ -341,10 +341,10 @@ class Repository:
             return {'conditions': [], 'configured': False, 'matched': 0, 'total': 0, 'cursor': 0, 'complete': True}
         return self.catalog.related_configuration()
 
-    def ai_report(self, day):
+    def ai_report(self, day=None, start=None, end=None, filters=None):
         if not self.catalog:
             raise RuntimeError('Catálogo local indisponível.')
-        return self.catalog.ai_report(day)
+        return self.catalog.ai_report(day, start, end, filters)
 
     def chat_history(self, conversation_id, day):
         if not self.catalog:
@@ -360,7 +360,7 @@ class Repository:
             limit, offset = int(args.get('limit', '20')), int(args.get('offset', '0'))
         except ValueError:
             raise ValueError('Paginação inválida.') from None
-        if limit not in (20, 100) or offset < 0:
+        if limit not in (20, 50, 100) or offset < 0:
             raise ValueError('Paginação inválida.')
         with self.connection() as (db, paths):
             where, params = self.filters(db, args)
@@ -468,14 +468,20 @@ class Handler(SimpleHTTPRequestHandler):
             elif url.path == '/api/related-config':
                 result = self.repository.related_configuration()
             elif url.path == '/api/ai-report':
-                result = self.repository.ai_report(args.get('day', ''))
+                result = self.repository.ai_report(
+                    day=args.get('day'), start=args.get('start'), end=args.get('end'),
+                    filters={key: args.get(key, '') for key in ('query', 'uf', 'area')})
             elif url.path == '/api/ai-chat':
-                day, conversation_id = args.get('day', ''), args.get('conversationId', '')
-                self.repository.catalog._day_bounds(day)
+                day, conversation_id = args.get('day'), args.get('conversationId', '')
+                start = end = day if day else None
+                if not day:
+                    start, end = args.get('start'), args.get('end')
+                self.repository.catalog._period_bounds(start, end)
+                scope = self.repository.catalog._period_key(start, end)
                 if conversation_id and not re.fullmatch(r'[a-f0-9]{32}', conversation_id):
                     raise ValueError('Identificador da conversa inválido.')
-                result = {'day': day, 'conversationId': conversation_id,
-                          'messages': self.repository.chat_history(conversation_id, day) if conversation_id else [],
+                result = {'day': day, 'start': start, 'end': end, 'conversationId': conversation_id,
+                          'messages': self.repository.chat_history(conversation_id, scope) if conversation_id else [],
                           'aiEnabled': bool(self.repository.pipeline_status().get('ai_enabled', False))}
             else:
                 self.json_response({'error': 'Rota não encontrada.'}, 404)
@@ -520,10 +526,15 @@ class Handler(SimpleHTTPRequestHandler):
                         self.json_response({'error': 'Chamadas de IA estão desativadas no servidor.'}, 503)
                         return
                     question = body.get('question')
-                    day = body.get('day')
                     if not isinstance(question, str) or not question.strip() or len(question) > 4000:
                         raise ValueError('A pergunta deve ter de 1 a 4.000 caracteres.')
-                    start, _ = self.repository.catalog._day_bounds(day)
+                    day = body.get('day')
+                    if day:
+                        start = end = day
+                    else:
+                        start, end = body.get('start'), body.get('end')
+                    self.repository.catalog._period_bounds(start, end)
+                    scope = self.repository.catalog._period_key(start, end)
                     raw_context = body.get('context') if isinstance(body.get('context'), dict) else {}
                     stage = raw_context.get('stage', 'ai')
                     if stage not in ('data', 'related', 'relevant', 'attention', 'ai'):
@@ -537,26 +548,26 @@ class Handler(SimpleHTTPRequestHandler):
                     filters = raw_context.get('filters') if isinstance(raw_context.get('filters'), dict) else {}
                     filters = {key: str(filters.get(key, ''))[:200] for key in ('query', 'start', 'end', 'area', 'uf')}
                     records = self.repository.catalog.chat_context(start, question.strip(), selected_id, stage,
-                                                                   filters=filters)
+                                                                   filters=filters, period_end=end)
                     if selected_id and not records:
-                        raise ValueError('O registro selecionado não pertence ao dia ou à aba atual.')
+                        raise ValueError('O registro selecionado não pertence ao período ou à aba atual.')
                     focus = raw_context.get('focus')
                     focus = focus[:80] if isinstance(focus, str) else ''
                     pointer = raw_context.get('pointer')
                     pointer = pointer[:160] if isinstance(pointer, str) else ''
-                    ui_context = {'day': start, 'stage': stage, 'focus': focus,
+                    ui_context = {'day': start, 'period': {'start': start, 'end': end}, 'stage': stage, 'focus': focus,
                                   'pointer': pointer,
                                   'caret': raw_context.get('caret') if type(raw_context.get('caret')) is int else None,
                                   'filters': filters, 'question': question.strip(), 'records': records}
-                    history = self.repository.catalog.chat_history(conversation_id, start)
+                    history = self.repository.catalog.chat_history(conversation_id, scope)
                     prompt = self.repository.catalog.configuration()['prompt']
                     provider = getattr(self, 'ai_provider', None)
                     if provider is None:
                         raise RuntimeError('Provedor de IA indisponível.')
                     answer = provider.chat(prompt, history, ui_context)
-                    self.repository.catalog.save_chat_exchange(conversation_id, start,
+                    self.repository.catalog.save_chat_exchange(conversation_id, scope,
                                                                question.strip(), answer, ui_context)
-                    result = {'conversationId': conversation_id, 'answer': answer}
+                    result = {'conversationId': conversation_id, 'answer': answer, 'start': start, 'end': end}
                 self.json_response(result)
             except (ValueError, json.JSONDecodeError) as error:
                 self.json_response({'error': str(error)}, 400)

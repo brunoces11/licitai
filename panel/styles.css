@@ -60,6 +60,26 @@ h1,h2,p { margin:0; }
 .side-label,.overline { font-size:calc(11px + 1pt); font-weight:650; letter-spacing:.09em; color:var(--muted); }
 .side-label { margin:34px 10px 10px; }
 .side-nav { display:grid; gap:4px; }
+.funnel-period-nav { display:grid; gap:3px; margin:1px 0 0 19px; padding-left:12px; border-left:1px solid color-mix(in srgb,var(--border) 70%,transparent); max-height:calc(100vh - 185px); overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
+.funnel-period-title { padding:8px 8px 3px; color:var(--muted); font-size:calc(10px + 1pt); font-weight:650; letter-spacing:.06em; text-transform:uppercase; }
+.funnel-count-legend { padding:0 8px 4px; color:var(--muted); font-size:calc(8px + 1pt); line-height:1.35; }
+.funnel-week { min-width:0; }
+.funnel-week summary { display:flex; align-items:center; gap:4px; min-height:34px; padding:3px 4px; border-radius:5px; color:var(--muted); cursor:pointer; list-style:none; font-size:calc(11px + 1pt); }
+.funnel-week summary::-webkit-details-marker { display:none; }
+.funnel-week summary::after { content:"›"; margin-left:auto; color:var(--muted); font-size:18px; line-height:1; transform:rotate(90deg); }
+.funnel-week[open] summary::after { transform:rotate(-90deg); }
+.funnel-week summary:hover { background:color-mix(in srgb,var(--accent) 6%,transparent); color:var(--text); }
+.funnel-week summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.funnel-week-label { white-space:nowrap; }
+.funnel-week-counts { display:flex; min-width:0; gap:3px; margin-left:auto; }
+.funnel-week-counts .nav-count { display:inline-flex; align-items:baseline; gap:2px; min-width:0; margin-left:0; padding:1px 3px; font-size:calc(9px + 1pt); white-space:nowrap; }
+.funnel-week-counts .nav-count small { color:var(--muted); font-size:calc(7px + 1pt); font-weight:600; }
+.funnel-period-days { display:grid; gap:1px; padding:0 0 3px 5px; }
+.funnel-period-days .nav-sublink { min-height:30px; padding:3px 6px; font-size:calc(11px + 1pt); }
+.funnel-empty-day { opacity:.75; pointer-events:none; }
+.funnel-nav-error { padding:6px 8px; color:var(--muted); font-size:calc(10px + 1pt); }
+.funnel-month-link { min-height:34px; }
+.funnel-period-nav .nav-sublink.active { outline:1px solid color-mix(in srgb,var(--accent) 25%,transparent); }
 .nav-link { min-height:40px; display:flex; gap:11px; align-items:center; padding:0 11px; border:1px solid transparent; border-radius:7px; text-decoration:none; color:var(--muted); font-size:calc(13px + 1pt); }
 .nav-link:hover,.nav-sublink:hover { background:color-mix(in srgb,var(--accent) 6%,transparent); }
 .nav-link.active { background:color-mix(in srgb,var(--accent) 10%,transparent); color:var(--text); border-color:color-mix(in srgb,var(--accent) 18%,transparent); }
@@ -388,6 +408,12 @@ h1 { font-size:calc(25px + 1pt); line-height:1.25; letter-spacing:-.03em; margin
   .nav-link svg { display:none; }
   .nav-subitems { display:flex; border:0; padding:0; margin:0; }
   .nav-sublink { min-height:36px; padding:0 8px; }
+  .funnel-period-nav { display:flex; flex-wrap:wrap; width:100%; max-height:38vh; margin:0; padding:0; border:0; }
+  .funnel-period-title { width:100%; padding:4px 2px; }
+  .funnel-count-legend { width:100%; padding:0 2px 4px; }
+  .funnel-week { flex:1 1 46%; min-width:150px; }
+  .funnel-period-days { max-height:26vh; overflow:auto; }
+  .funnel-month-link { flex:1 1 30%; }
   .profile-area { width:145px; margin:0; padding:0; border:0; }
   .profile-button { padding:4px; gap:7px; }
   .avatar { width:32px; height:32px; }

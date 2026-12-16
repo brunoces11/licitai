@@ -98,6 +98,8 @@ class RepositoryTests(unittest.TestCase):
         rest = self.repo.records({**self.args, 'limit': '20', 'offset': '1'})['items']
         self.assertEqual([r['id'] for r in first[1:]], [r['id'] for r in rest])
         self.assertEqual(len(self.repo.records({**self.args, 'day': '2026-10-01'})['items']), 1)
+        monthly = self.repo.records({**self.args, 'start': '2026-11-01', 'end': '2026-11-30', 'limit': '50'})['items']
+        self.assertEqual(len(monthly), 3)
 
     def test_coverage_does_not_imply_continuous_history(self):
         meta = self.repo.bootstrap()

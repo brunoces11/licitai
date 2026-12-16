@@ -838,35 +838,61 @@ class Catalog:
         return result
 
     @staticmethod
-    def _day_bounds(day):
+    def _period_bounds(start, end=None):
         try:
-            parsed = dt.date.fromisoformat(day)
+            first = dt.date.fromisoformat(start)
+            finish = dt.date.fromisoformat(end or start)
         except (TypeError, ValueError):
-            raise ValueError('Dia inválido.') from None
-        return parsed.isoformat(), (parsed + dt.timedelta(days=1)).isoformat()
+            raise ValueError('Informe um período válido.') from None
+        if first > finish:
+            raise ValueError('A data inicial deve ser anterior ou igual à final.')
+        try:
+            upper = (finish + dt.timedelta(days=1)).isoformat()
+        except OverflowError:
+            raise ValueError('Informe um período válido.') from None
+        return first.isoformat(), upper
 
-    def ai_report(self, day):
-        lower, upper = self._day_bounds(day)
+    @staticmethod
+    def _period_key(start, end=None):
+        finish = end or start
+        return start if finish == start else f'{start}..{finish}'
+
+    @classmethod
+    def _day_bounds(cls, day):
+        try:
+            return cls._period_bounds(day, day)
+        except ValueError:
+            raise ValueError('Dia inválido.') from None
+
+    def ai_report(self, day=None, start=None, end=None, filters=None):
+        if day:
+            start = end = day
+        lower, upper = self._period_bounds(start, end)
+        filters = filters if isinstance(filters, dict) else {}
+        where, params, _ = self.clauses({
+            'start': lower, 'end': (dt.date.fromisoformat(upper) - dt.timedelta(days=1)).isoformat(),
+            'stage': 'relevant', 'query': filters.get('query', ''),
+            'uf': filters.get('uf', ''), 'area': filters.get('area', ''),
+        })
         with self.read() as db:
             related_filter = self._related_configuration(db)
             if not related_filter['conditions']:
-                return {'day': day, 'configured': False, 'total': 0, 'analyzed': 0,
+                return {'day': day, 'start': lower, 'end': (dt.date.fromisoformat(upper) - dt.timedelta(days=1)).isoformat(),
+                        'configured': False, 'total': 0, 'analyzed': 0,
                         'pending': 0, 'highlights': 0, 'attention': 0, 'items': []}
-            where = '''data_publicacao>=? AND data_publicacao<? AND related_status IN ('matched','attention')
-                AND related_filter_hash=? AND relevant_status IN ('potential','insufficient')'''
-            params = (lower, upper, related_filter['signature'])
             counts = db.execute(f'''SELECT count(*) total,
                 sum(CASE WHEN llm_status='completed' THEN 1 ELSE 0 END) analyzed,
                 sum(CASE WHEN llm_status<>'completed' THEN 1 ELSE 0 END) pending,
                 sum(CASE WHEN llm_status='completed' AND llm_classification='highlight' THEN 1 ELSE 0 END) highlights,
                 sum(CASE WHEN llm_status='completed' AND llm_classification='attention' THEN 1 ELSE 0 END) attention
-                FROM records WHERE {where}''', params).fetchone()
+                FROM records{where}''', params).fetchone()
             rows = db.execute(f'''SELECT numero_controle,objeto,orgao,municipio,uf,relevant_status,
                 llm_status,llm_classification,llm_score,llm_summary,reason,areas_json
-                FROM records WHERE {where} AND llm_status='completed'
+                FROM records{where} AND llm_status='completed'
                 ORDER BY CASE llm_classification WHEN 'highlight' THEN 0 ELSE 1 END,
                     llm_score DESC,numero_controle LIMIT 50''', params).fetchall()
-        return {'day': day, 'configured': True, 'total': counts['total'] or 0,
+        return {'day': day, 'start': lower, 'end': (dt.date.fromisoformat(upper) - dt.timedelta(days=1)).isoformat(),
+                'configured': True, 'total': counts['total'] or 0,
                 'analyzed': counts['analyzed'] or 0, 'pending': counts['pending'] or 0,
                 'highlights': counts['highlights'] or 0, 'attention': counts['attention'] or 0,
                 'items': [{'id': row['numero_controle'], 'title': row['objeto'], 'org': row['orgao'],
@@ -875,8 +901,8 @@ class Catalog:
                            'summary': row['llm_summary'], 'reason': row['reason']}
                           for row in rows]}
 
-    def chat_context(self, day, question, selected_id=None, stage='ai', limit=8, filters=None):
-        lower, upper = self._day_bounds(day)
+    def chat_context(self, day, question, selected_id=None, stage='ai', limit=8, filters=None, period_end=None):
+        lower, upper = self._period_bounds(day, period_end)
         filters = filters if isinstance(filters, dict) else {}
         if stage not in ('data', 'related', 'relevant', 'attention', 'ai'):
             raise ValueError('A aba informada ao chat é inválida.')
@@ -1195,7 +1221,7 @@ class Catalog:
             limit, offset = int(args.get('limit', '20')), int(args.get('offset', '0'))
         except ValueError:
             raise ValueError('Paginação inválida.') from None
-        if limit not in (20, 100) or offset < 0:
+        if limit not in (20, 50, 100) or offset < 0:
             raise ValueError('Paginação inválida.')
         where, params, _ = self.clauses(args)
         if args.get('day'):

@@ -103,6 +103,41 @@ class RelatedFilterTests(unittest.TestCase):
             self.assertEqual(new['related_status'], 'matched')
             self.assertEqual(new['related_filter_hash'], config['signature'])
 
+    def test_month_period_aggregates_counts_report_and_chat_scope(self):
+        with tempfile.TemporaryDirectory() as folder:
+            catalog = Catalog(Path(folder) / 'catalog.sqlite3')
+            profile = self.Profile()
+            first = self.row('nov-15', 'Identidade digital')
+            first['data_publicacao'] = '2026-11-15T10:00:00'
+            second = self.row('nov-28', 'Identidade civil')
+            second['data_publicacao'] = '2026-11-28T10:00:00'
+            catalog.ingest('pncp.sqlite3', 0, [first, second], profile)
+            catalog.save_related_configuration([{'operator': 'contains', 'value': 'identidade'}])
+            while True:
+                _, complete = catalog.reprocess_related_batch(10)
+                if complete:
+                    break
+            with connect(catalog.path) as db:
+                db.execute('''UPDATE records SET llm_status='completed',llm_classification='highlight',
+                    llm_score=95,llm_summary='Análise concluída.' WHERE numero_controle=?''', ('nov-15',))
+
+            monthly = catalog.days({'start': '2026-11-01', 'end': '2026-11-30', 'stage': 'base'})
+            totals = {key: sum(day[key] for day in monthly['days'])
+                      for key in ('total', 'related', 'relevant', 'ai')}
+            self.assertEqual(totals, {'total': 2, 'related': 2, 'relevant': 2, 'ai': 1})
+            report = catalog.ai_report(start='2026-11-01', end='2026-11-30')
+            self.assertEqual((report['total'], report['analyzed'], report['pending']), (2, 1, 1))
+            self.assertEqual([item['id'] for item in report['items']], ['nov-15'])
+            context = catalog.chat_context('2026-11-01', 'resuma novembro', stage='ai',
+                                           period_end='2026-11-30')
+            self.assertEqual({item['numero_controle'] for item in context}, {'nov-15', 'nov-28'})
+
+            scope = Catalog._period_key('2026-11-01', '2026-11-30')
+            conversation_id = 'a' * 32
+            catalog.save_chat_exchange(conversation_id, scope, 'Pergunta', 'Resposta', {'period': scope})
+            self.assertEqual(catalog.chat_history(conversation_id, scope)[-1]['content'], 'Resposta')
+            self.assertEqual(catalog.chat_history(conversation_id, '2026-11-01'), [])
+
     def test_condition_expression_is_accent_insensitive_and_left_to_right(self):
         conditions = [
             {'operator': 'contains', 'value': 'identidade'},

@@ -12,7 +12,7 @@
   const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
-  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0 };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
@@ -28,6 +28,79 @@
   }
   const errorText = (error) => esc(error.message || 'Falha na consulta. Tente novamente.');
   const currentParams = () => ({ ...state.filter, stage: state.stage });
+  function saoPauloToday() {
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
+      .formatToParts(new Date()).reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
+    return `${parts.year}-${parts.month}-${parts.day}`;
+  }
+  function monthBounds(month) {
+    const [year, index] = month.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(year, index, 0)).getUTCDate();
+    return { start: `${month}-01`, end: `${month}-${String(lastDay).padStart(2, '0')}`, lastDay };
+  }
+  function monthShift(month, offset) {
+    const [year, index] = month.split('-').map(Number);
+    const date = new Date(Date.UTC(year, index - 1 + offset, 1));
+    return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+  function monthLabel(month, options = { month: 'long', year: 'numeric' }) {
+    const date = `${month}-01`;
+    const value = human(date, options);
+    return value.charAt(0).toLocaleUpperCase('pt-BR') + value.slice(1);
+  }
+  function menuDayLabel(date) {
+    const parts = new Intl.DateTimeFormat('pt-BR', {
+      timeZone: 'UTC', day: '2-digit', month: 'short', year: '2-digit',
+    }).formatToParts(new Date(`${date}T12:00:00Z`));
+    const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+    const month = (values.month || '').replace(/\./g, '');
+    return `${values.day} ${month.charAt(0).toLocaleUpperCase('pt-BR')}${month.slice(1)} ${values.year}`;
+  }
+  function periodEndForMonth(month, today = saoPauloToday()) {
+    const bounds = monthBounds(month);
+    return month === today.slice(0, 7) ? today : bounds.end;
+  }
+  function countPills(day = {}) {
+    return `<span class="funnel-week-counts" aria-label="${number.format(day.related || 0)} relacionados, ${number.format(day.relevant || 0)} relevantes, ${number.format(day.ai || 0)} analisados pela IA"><span class="nav-count" title="Relacionados"><small>R</small>${number.format(day.related || 0)}</span><span class="nav-count" title="Relevantes"><small>Rv</small>${number.format(day.relevant || 0)}</span><span class="nav-count" title="Analisados pela IA"><small>IA</small>${number.format(day.ai || 0)}</span></span>`;
+  }
+  function renderFunnelNavigation() {
+    const target = $('#funnel-period-nav');
+    if (!target || !state.meta?.last) return;
+    const request = ++state.navigationRequest;
+    const today = saoPauloToday(), currentMonth = today.slice(0, 7), bounds = monthBounds(currentMonth);
+    const periods = [currentMonth, monthShift(currentMonth, -1), monthShift(currentMonth, -2), monthShift(currentMonth, -3)]
+      .map((month) => ({ month, ...monthBounds(month), end: periodEndForMonth(month, today) }));
+    const start = periods[3].start;
+    const filter = state.filter || {};
+    api('days', { start, end: today, stage: 'base', query: filter.query || '', uf: filter.uf || '', area: filter.area || '' }).then(({ days }) => {
+      if (request !== state.navigationRequest) return;
+      const sum = (entries) => entries.reduce((total, day) => ({
+        related: total.related + (day.related || 0), relevant: total.relevant + (day.relevant || 0), ai: total.ai + (day.ai || 0),
+      }), { related: 0, relevant: 0, ai: 0 });
+      let markup = `<p class="funnel-period-title">${esc(monthLabel(currentMonth))}</p><p class="funnel-count-legend">R relacionados · Rv relevantes · IA analisados</p>`;
+      const currentWeek = Math.min(4, Math.ceil(Number(today.slice(8, 10)) * 4 / bounds.lastDay));
+      const weekOrder = [...Array.from({ length: currentWeek }, (_, i) => currentWeek - i), ...Array.from({ length: 4 - currentWeek }, (_, i) => currentWeek + i + 1)];
+      for (const week of weekOrder) {
+        const firstDay = Math.floor((week - 1) * bounds.lastDay / 4) + 1;
+        const lastDay = Math.floor(week * bounds.lastDay / 4);
+        const weekStart = `${currentMonth}-${String(firstDay).padStart(2, '0')}`;
+        const weekEnd = `${currentMonth}-${String(lastDay).padStart(2, '0')}`;
+        const entries = days.filter((day) => day.date >= weekStart && day.date <= weekEnd).sort((a, b) => b.date.localeCompare(a.date));
+        const totals = sum(entries), open = today >= weekStart && today <= weekEnd;
+        const daily = entries.length ? entries.map((day) => `<a class="nav-sublink ${state.focusedDate === day.date ? 'active' : ''}" href="#dia-${esc(day.date)}" data-funnel-day="${esc(day.date)}"><span>${esc(menuDayLabel(day.date))}</span>${countPills(day)}</a>`).join('')
+          : '<span class="nav-sublink funnel-empty-day">Sem registros</span>';
+        markup += `<details class="funnel-week" data-week="${week}" ${open ? 'open' : ''}><summary><span class="funnel-week-label">Semana ${week}/4</span>${countPills(totals)}</summary><div class="funnel-period-days">${daily}</div></details>`;
+      }
+      for (const period of periods.slice(1)) {
+        const monthDays = days.filter((day) => day.date >= period.start && day.date <= period.end);
+        const totals = sum(monthDays);
+        markup += `<a class="nav-sublink funnel-month-link ${state.monthView === period.month ? 'active' : ''}" href="#mes-${esc(period.month)}" data-funnel-month="${esc(period.month)}"><span>${esc(monthLabel(period.month, { month: 'long' }))}</span>${countPills(totals)}</a>`;
+      }
+      target.innerHTML = markup;
+    }).catch(() => {
+      if (request === state.navigationRequest) target.innerHTML = '<p class="funnel-nav-error">Contagens indisponíveis.</p>';
+    });
+  }
 
   function prepareInterface() {
     $('.intro-date span').textContent = 'Consultando as bases…';
@@ -153,7 +226,8 @@
           const meta = await api('bootstrap');
           renderMetadata(meta);
           if (meta.last) renderCandidateCount(meta);
-          if (state.route === 'opportunities' && state.filter) renderFeed();
+          renderFunnelNavigation();
+          if (state.route === 'opportunities' && state.filter) state.monthView ? renderMonth(state.monthView) : renderFeed();
         }
       }
     } catch { /* O endpoint do pipeline pode ainda estar iniciando. */ }
@@ -170,7 +244,21 @@
     $('#filter-uf').value = state.filter.uf;
     $('#filter-error').textContent = '';
   }
-  function routeFromHash() { return Object.keys(routes).find((route) => routes[route] === location.hash) || 'radar'; }
+  function routeFromHash() {
+    const month = /^#mes-(\d{4}-\d{2})$/.exec(location.hash)?.[1];
+    const day = /^#dia-(\d{4}-\d{2}-\d{2})$/.exec(location.hash)?.[1];
+    const wasPeriod = state.monthView || state.focusedDate;
+    state.monthView = month || null;
+    state.focusedDate = day || null;
+    if (state.filter && month) {
+      const bounds = monthBounds(month);
+      state.filter = { ...state.filter, start: bounds.start, end: bounds.end };
+    } else if (state.filter && day) state.filter = { ...state.filter, start: day, end: day };
+    else if (state.filter && wasPeriod && state.meta?.defaultStart && state.meta?.last) {
+      state.filter = { ...state.filter, start: state.meta.defaultStart, end: state.meta.last };
+    }
+    return month || day ? 'opportunities' : Object.keys(routes).find((route) => routes[route] === location.hash) || 'radar';
+  }
   function dayState(date) {
     if (!state.dayStates.has(date)) state.dayStates.set(date, {
       stage: 'data', views: new Map(), report: null, reportLoading: false, reportError: null,
@@ -199,7 +287,8 @@
     return `<tr><td><button type="button" class="opportunity-name" data-detail="${esc(item.id)}">${esc(title)}</button><span class="cell-sub opportunity-reason">${esc(explanation)}</span></td><td>${esc(item.org || 'Não informado')}<span class="cell-sub">${esc(item.city || 'Não informado')} · ${esc(item.uf || '—')}</span></td><td><span class="status ${esc(statusClass)}">${esc(classification)}</span><span class="cell-sub">${item.score === null || item.score === undefined ? esc(category) : `Nota ${number.format(item.score)} · ${esc(category)}`}</span></td><td>${item.deadline ? esc(shortDate(item.deadline)) : 'Não informado'}<span class="cell-sub">${esc(item.situation || 'Prazo informado')}</span></td><td>${item.value === null || item.value === undefined ? 'Não informado' : esc(money.format(item.value))}<span class="cell-sub">Estimado na coleta</span></td><td><button type="button" class="source-button" data-detail="${esc(item.id)}" data-source="true">PNCP</button></td></tr>`;
   }
   function resultsTable(items, day, label) {
-    return items.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${esc(label)} de ${esc(day.date)}"><table class="opportunity-table"><thead><tr><th scope="col">PUBLICAÇÃO</th><th scope="col">ÓRGÃO / ENTIDADE</th><th scope="col">ADERÊNCIA</th><th scope="col">PRAZO / SITUAÇÃO</th><th scope="col">VALOR</th><th scope="col">FONTE</th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>` : `<p class="empty-state">Nenhum registro ${label === 'Dados brutos' ? 'coletado' : 'encontrado'} nesta página.</p>`;
+    const periodLabel = day.period ? monthLabel(day.period.month) : dateTabLabel(day.date);
+    return items.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="${esc(label)} de ${esc(periodLabel)}"><table class="opportunity-table"><thead><tr><th scope="col">PUBLICAÇÃO</th><th scope="col">ÓRGÃO / ENTIDADE</th><th scope="col">ADERÊNCIA</th><th scope="col">PRAZO / SITUAÇÃO</th><th scope="col">VALOR</th><th scope="col">FONTE</th></tr></thead><tbody>${items.map(row).join('')}</tbody></table></div>` : `<p class="empty-state">Nenhum registro ${label === 'Dados brutos' ? 'coletado' : 'encontrado'} neste ${day.period ? 'mês' : 'dia'}.</p>`;
   }
   function conditionRows(day) {
     const conditions = state.relatedDraft || state.relatedConfig?.conditions || [];
@@ -228,34 +317,36 @@
   }
   function aiHtml(day) {
     const s = dayState(day.date), report = s.report;
+    const periodLabel = day.period ? `o mês de ${monthLabel(day.period.month)}` : 'este dia';
+    const reportLabel = day.period ? `Relatório do mês · ${monthLabel(day.period.month)}` : `Relatório do dia · ${dateTabLabel(day.date)}`;
     const enabled = Boolean(state.meta?.pipeline?.ai_enabled);
     const summary = !report ? 'Carregando análises salvas…' : !report.configured ? 'Configure e execute o filtro de Relacionados para selecionar os registros.'
       : !enabled && !report.analyzed ? `${number.format(report.total || 0)} registros elegíveis; chamadas de embeddings e LLM desativadas no servidor.`
       : `${number.format(report.analyzed)} analisados · ${number.format(report.pending)} aguardando · ${number.format(report.highlights)} destaques · ${number.format(report.attention)} atenção`;
-    const items = report?.items?.length ? `<ul class="ai-report-list">${report.items.map((item) => `<li><strong>${esc(item.title || 'Objeto não informado')}</strong><span>${item.score === null ? 'Sem nota' : `Nota ${number.format(item.score)}`} · ${esc(item.org || 'Órgão não informado')}</span><p>${esc(item.summary || item.reason || '')}</p></li>`).join('')}</ul>` : '<p class="empty-state">Ainda não há análises persistidas para este dia.</p>';
+    const items = report?.items?.length ? `<p class="settings-note">Exibindo até ${number.format(report.items.length)} análises de ${number.format(report.analyzed || 0)} concluídas.</p><ul class="ai-report-list">${report.items.map((item) => `<li><strong>${esc(item.title || 'Objeto não informado')}</strong><span>${item.score === null ? 'Sem nota' : `Nota ${number.format(item.score)}`} · ${esc(item.org || 'Órgão não informado')}</span><p>${esc(item.summary || item.reason || '')}</p></li>`).join('')}</ul>` : `<p class="empty-state">Ainda não há análises persistidas para ${periodLabel}.</p>`;
     const reportArea = s.reportLoading ? '<p class="empty-state" role="status">Consultando análises salvas…</p>'
       : s.reportError ? `<p class="empty-state" role="alert">${errorText(s.reportError)} <button type="button" class="day-action" data-retry>Atualizar</button></p>`
-      : `<details class="ai-report" ${report?.analyzed ? '' : 'open'}><summary>Relatório do dia · ${esc(summary)}</summary><div class="ai-report-body"><p>Resumo formado pelas análises individuais já persistidas; abrir esta aba não gera novas chamadas.</p>${items}</div></details>`;
+      : `<details class="ai-report" ${report?.analyzed ? '' : 'open'}><summary>${esc(reportLabel)} · ${esc(summary)}</summary><div class="ai-report-body"><p>Resumo formado pelas análises individuais já persistidas; abrir esta aba não gera novas chamadas.</p>${items}</div></details>`;
     const messages = s.messages.map((message) => `<div class="chat-message ${message.role === 'assistant' ? 'assistant' : 'user'}"><strong>${message.role === 'assistant' ? 'IA' : 'Você'}</strong><p>${esc(message.content)}</p></div>`).join('');
     const chatNote = !enabled ? 'Chat indisponível: chamadas de IA estão desativadas no servidor.' : s.chatError ? esc(s.chatError) : '';
-    const chat = `<section class="ai-chat"><h4>Converse sobre este dia</h4><div class="chat-messages" data-chat-messages="${esc(day.date)}" aria-live="polite">${s.chatLoading ? '<p role="status">Carregando conversa…</p>' : messages || '<p class="empty-state">Faça uma pergunta sobre os registros e filtros exibidos.</p>'}</div><form data-chat-form="${esc(day.date)}"><label class="sr-only" for="chat-question-${esc(day.date)}">Pergunta sobre este dia</label><textarea id="chat-question-${esc(day.date)}" data-chat-question rows="2" maxlength="4000" placeholder="Pergunte sobre os registros deste dia" ${enabled ? '' : 'disabled'} required></textarea><button class="primary-button" type="submit" ${enabled ? '' : 'disabled'}>Enviar</button></form><p class="settings-note" data-chat-status role="status">${chatNote}</p></section>`;
+    const chat = `<section class="ai-chat"><h4>Converse sobre ${periodLabel}</h4><div class="chat-messages" data-chat-messages="${esc(day.date)}" aria-live="polite">${s.chatLoading ? '<p role="status">Carregando conversa…</p>' : messages || `<p class="empty-state">Faça uma pergunta sobre os registros de ${periodLabel}.</p>`}</div><form data-chat-form="${esc(day.date)}"><label class="sr-only" for="chat-question-${esc(day.date)}">Pergunta sobre ${periodLabel}</label><textarea id="chat-question-${esc(day.date)}" data-chat-question rows="2" maxlength="4000" placeholder="Pergunte sobre os registros de ${periodLabel}" ${enabled ? '' : 'disabled'} required></textarea><button class="primary-button" type="submit" ${enabled ? '' : 'disabled'}>Enviar</button></form><p class="settings-note" data-chat-status role="status">${chatNote}</p></section>`;
     const config = state.config;
     const settings = `<details class="ai-settings"><summary>Configurar análise</summary><div><label>Instrução para o LLM<textarea data-ai-prompt rows="5" maxlength="4000">${esc(config?.prompt || '')}</textarea></label><label>Nota mínima para destaque <output data-ai-threshold-value>${number.format(config?.threshold ?? 80)}</output><input data-ai-threshold type="range" min="0" max="100" step="5" value="${config?.threshold ?? 80}"></label><button type="button" class="primary-button" data-ai-save>Salvar configuração</button><p class="settings-note" data-ai-config-status>${config ? 'Configuração salva no catálogo.' : 'Carregando configuração…'}</p><p class="ai-gate-note">${enabled ? 'Chamadas habilitadas na inicialização do servidor.' : 'Chamadas externas permanecem desativadas.'}</p></div></details>`;
-    return `<section class="ai-day-panel"><h4>IA · ${esc(dateTabLabel(day.date))}</h4>${reportArea}${chat}${settings}</section>`;
+    return `<section class="ai-day-panel"><h4>IA · ${esc(day.period ? monthLabel(day.period.month) : dateTabLabel(day.date))}</h4>${reportArea}${chat}${settings}</section>`;
   }
   function dayHtml(day) {
     const s = dayState(day.date), stage = s.stage;
     const data = viewState(day, stage);
     const counts = { data: day.total, related: day.related || 0, relevant: day.relevant || 0, ai: day.ai || 0 };
-    const tabs = [['data', compactDataTabDate(day.date), counts.data], ['related', 'Relacionados', counts.related], ['relevant', 'Relevante', counts.relevant], ['ai', 'IA', counts.ai]]
+    const tabs = [['data', day.period ? monthLabel(day.period.month, { month: 'short', year: '2-digit' }).replace(/\./g, '').toUpperCase() : compactDataTabDate(day.date), counts.data], ['related', 'Relacionados', counts.related], ['relevant', 'Relevante', counts.relevant], ['ai', 'IA', counts.ai]]
       .map(([key, title, count]) => `<button type="button" id="tab-${day.date}-${key}" role="tab" class="day-tab ${stage === key ? 'active' : ''}" data-day-stage="${key}" aria-selected="${stage === key}" aria-controls="panel-${day.date}">${esc(title)} <span class="day-tab-count">${number.format(count)}</span></button>`).join('');
     let content = '';
     let footer = '';
     if (stage === 'ai') content = aiHtml(day);
     else {
       const total = stage === 'data' ? day.total : stage === 'related' ? day.related || 0 : day.relevant || 0;
-      const limit = data.expanded ? 100 : 20;
-      const pages = Math.max(1, Math.ceil(total / limit));
+      const limit = day.period ? 50 : data.expanded ? 100 : 20;
+      const pages = day.period ? 1 : Math.max(1, Math.ceil(total / limit));
       const from = data.items.length ? data.page * limit + 1 : 0;
       const to = data.items.length ? data.page * limit + data.items.length : 0;
       if (stage === 'related') content += relatedEditor(day);
@@ -266,9 +357,11 @@
         const attention = data.items.filter((item) => item.relatedStatus === 'attention' || item.status === 'insufficient');
         content += `<section class="relevant-results"><h4>Relevante <span class="day-tab-count">${number.format(Math.max(0, (day.relevant || 0) - (day.attention || 0)))}</span></h4>${resultsTable(direct, day, 'Relevante')}</section><section class="attention-subcard"><h4>Atenção <span class="day-tab-count">${number.format(day.attention || 0)}</span></h4><p>Quase passou no filtro ou exige validação do contexto.</p>${resultsTable(attention, day, 'Atenção')}</section>`;
       } else content += resultsTable(data.items, day, stage === 'data' ? 'Dados brutos' : 'Relacionados');
-      footer = `<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(total)}</span><div class="day-actions">${pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${data.page === 0 || data.loading ? 'disabled' : ''}>Anterior</button><span>Página ${data.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${data.page >= pages - 1 || data.loading ? 'disabled' : ''}>Próxima</button>` : ''}${total > 20 ? `<button type="button" class="day-action" data-expand>${data.expanded ? '20 por página' : '100 por página'}</button>` : ''}</div></div>`;
+      const firstRecordsNote = day.period && total > 50 ? ' · mostrando os 50 primeiros por data mais recente' : '';
+      footer = `<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(total)}${firstRecordsNote}</span><div class="day-actions">${pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${data.page === 0 || data.loading ? 'disabled' : ''}>Anterior</button><span>Página ${data.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${data.page >= pages - 1 || data.loading ? 'disabled' : ''}>Próxima</button>` : ''}${!day.period && total > 20 ? `<button type="button" class="day-action" data-expand>${data.expanded ? '20 por página' : '100 por página'}</button>` : ''}</div></div>`;
     }
-    return `<article class="day-card" data-day="${esc(day.date)}" aria-busy="${stage !== 'ai' && data.loading}"><div class="day-tabs" role="tablist" aria-label="Resultados de ${esc(dateTabLabel(day.date))}">${tabs}</div><div class="day-panel" id="panel-${esc(day.date)}" role="tabpanel" aria-labelledby="tab-${esc(day.date)}-${stage}">${content}</div>${footer}</article>`;
+    const periodLabel = day.period ? monthLabel(day.period.month) : dateTabLabel(day.date);
+    return `<article class="day-card" data-day="${esc(day.date)}" aria-busy="${stage !== 'ai' && data.loading}"><div class="day-tabs" role="tablist" aria-label="Resultados de ${esc(periodLabel)}">${tabs}</div><div class="day-panel" id="panel-${esc(day.date)}" role="tabpanel" aria-labelledby="tab-${esc(day.date)}-${stage}">${content}</div>${footer}</article>`;
   }
   function replaceDay(day, focus) {
     const root = state.renderTarget || $('#feed');
@@ -282,9 +375,11 @@
     if (s.chatLoaded || s.chatLoading) return;
     s.chatLoading = true; replaceDay(day);
     try {
+      const scope = day.period ? { start: day.period.start, end: day.period.end } : { day: day.date };
+      const key = day.period ? day.period.month : day.date;
       let id = null;
-      try { id = localStorage.getItem(`pncp-ai-chat-${day.date}`); } catch { /* Conversa permanece na sessão. */ }
-      const result = await api('ai-chat', { day: day.date, conversationId: id || '' });
+      try { id = localStorage.getItem(`pncp-ai-chat-${key}`); } catch { /* Conversa permanece na sessão. */ }
+      const result = await api('ai-chat', { ...scope, conversationId: id || '' });
       s.chatId = result.conversationId || id || null;
       s.messages = result.messages || [];
       s.chatLoaded = true;
@@ -297,7 +392,9 @@
     s.reportLoading = true; s.reportError = null; replaceDay(day);
     try {
       if (!state.config) state.config = await api('funnel-config');
-      const report = await api('ai-report', { day: day.date });
+      const report = await api('ai-report', day.period
+        ? { start: day.period.start, end: day.period.end, ...state.filter }
+        : { day: day.date, ...state.filter });
       if (generation === state.generation) s.report = report;
     } catch (error) { if (generation === state.generation) s.reportError = error; }
     s.reportLoading = false;
@@ -308,9 +405,11 @@
     if (stage === 'ai') return loadAiDay(day);
     const view = viewState(day, stage), generation = state.generation, request = ++view.request;
     view.loading = true; view.error = null; replaceDay(day);
-    const limit = view.expanded ? 100 : 20;
-    const params = { ...currentParams(), stage: stage === 'data' ? 'base' : stage, day: day.date,
-      limit, offset: view.page * limit };
+    const limit = day.period ? 50 : view.expanded ? 100 : 20;
+    const params = { ...currentParams(), stage: stage === 'data' ? 'base' : stage,
+      limit, offset: day.period ? 0 : view.page * limit };
+    if (day.period) { params.start = day.period.start; params.end = day.period.end; }
+    else params.day = day.date;
     if (stage === 'relevant') params.classification = '';
     try {
       const result = await api('records', params);
@@ -360,7 +459,8 @@
       if (status) status.textContent = result.complete
         ? `Filtro salvo · ${number.format(result.matched)} relacionados; ${number.format(result.attention || 0)} quase aderentes.`
         : 'Filtro salvo · aplicando ao histórico em segundo plano.';
-      renderFeed();
+      renderFunnelNavigation();
+      if (state.monthView) renderMonth(state.monthView); else renderFeed();
     } catch (error) {
       if (status) status.textContent = error.message;
     } finally { button.disabled = false; }
@@ -377,7 +477,10 @@
         ? `Aplicando ao histórico · ${number.format(result.cursor || 0)} de ${number.format(result.total || 0)} percorridos; ${number.format(result.matched || 0)} relacionados até agora.`
         : `Filtro salvo · ${number.format(result.matched || 0)} relacionados; ${number.format(result.attention || 0)} quase aderentes com sinal do perfil.`;
       document.querySelectorAll('[data-related-status]').forEach((element) => { element.textContent = note; });
-      if (result.complete && !previous.complete && state.route === 'opportunities') renderFeed();
+      if (result.complete && !previous.complete) {
+        renderFunnelNavigation();
+        if (state.route === 'opportunities' && state.filter) state.monthView ? renderMonth(state.monthView) : renderFeed();
+      }
     } catch { /* A próxima consulta periódica atualiza o progresso. */ }
     finally { relatedPollBusy = false; }
   }
@@ -396,7 +499,8 @@
       const response = await fetch('/api/ai-chat', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          day: day.date, question, conversationId: dayStateValue.chatId || undefined,
+          ...(day.period ? { start: day.period.start, end: day.period.end } : { day: day.date }),
+          question, conversationId: dayStateValue.chatId || undefined,
           context: {
             stage: 'ai', recordId: dayStateValue.focusedRecordId || null,
             focus: state.lastFocusTarget || 'conversa da aba IA', caret,
@@ -408,7 +512,7 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'A conversa não pôde ser processada.');
       dayStateValue.chatId = result.conversationId;
-      try { localStorage.setItem(`pncp-ai-chat-${day.date}`, result.conversationId); } catch { /* A conversa continua salva no servidor. */ }
+      try { localStorage.setItem(`pncp-ai-chat-${day.period ? day.period.month : day.date}`, result.conversationId); } catch { /* A conversa continua salva no servidor. */ }
       dayStateValue.messages = [...dayStateValue.messages, { role: 'assistant', content: result.answer }];
       dayStateValue.chatLoaded = true;
     } catch (error) { dayStateValue.chatError = error.message; }
@@ -463,6 +567,7 @@
     state.stage = 'base';
     state.observer?.disconnect(); state.busy = false; state.renderTarget = null;
     const filter = currentParams();
+    if (state.focusedDate) { filter.start = state.focusedDate; filter.end = state.focusedDate; }
     try {
       const result = await api('days', filter);
       if (generation !== state.generation) return;
@@ -490,6 +595,35 @@
       } else {
         $('#partial-note').textContent = `A atualização do catálogo falhou; os dados exibidos foram mantidos. ${errorText(error)}`;
       }
+    }
+  }
+  async function renderMonth(month) {
+    if (!state.filter) return;
+    const generation = ++state.generation;
+    state.stage = 'base'; state.observer?.disconnect(); state.busy = false; state.renderTarget = null;
+    const bounds = monthBounds(month), end = periodEndForMonth(month);
+    state.filter = { ...state.filter, start: bounds.start, end };
+    const params = { ...state.filter, stage: 'base' };
+    try {
+      const result = await api('days', params);
+      if (generation !== state.generation) return;
+      const summary = result.days.reduce((total, day) => ({
+        total: total.total + (day.total || 0), related: total.related + (day.related || 0),
+        relevant: total.relevant + (day.relevant || 0), attention: total.attention + (day.attention || 0),
+        ai: total.ai + (day.ai || 0),
+      }), { total: 0, related: 0, relevant: 0, attention: 0, ai: 0 });
+      const virtualDay = { date: bounds.start, ...summary, period: { type: 'month', month, start: bounds.start, end } };
+      state.days = [virtualDay]; state.dayStates.clear(); state.shown = 1; state.busy = false;
+      $('#feed').innerHTML = dayHtml(virtualDay);
+      $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
+      await loadDay(virtualDay);
+      if (generation !== state.generation) return;
+      $('#feed').innerHTML = dayHtml(virtualDay);
+      renderFunnelNavigation();
+    } catch (error) {
+      if (generation !== state.generation) return;
+      $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
+      $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
     }
   }
   function safeLink(value, label) {
@@ -563,11 +697,13 @@
       link.classList.toggle('active', current);
       if (current) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
     });
-    document.title = `${radar ? 'Radar diário' : 'Funil'} | Radar de Oportunidades`;
-    $('#feed-title').textContent = state.route === 'opportunities' ? 'Funil' : 'Radar diário';
+    const pageTitle = state.monthView ? `Compilado de ${monthLabel(state.monthView)}` : state.focusedDate ? `Resultados de ${dateTabLabel(state.focusedDate)}` : 'Funil';
+    document.title = `${radar ? 'Radar diário' : pageTitle} | Radar de Oportunidades`;
+    $('#feed-title').textContent = state.route === 'opportunities' ? pageTitle : 'Radar diário';
     state.observer?.disconnect();
-    if (!radar && state.filter) { populateForm(); renderFeed(); }
+    if (!radar && state.filter) { populateForm(); state.monthView ? renderMonth(state.monthView) : renderFeed(); }
     else if (!radar) $('#feed').innerHTML = '<p class="empty-state">O catálogo local ainda está sendo montado. Os registros aparecerão automaticamente após a importação em segundo plano.</p>';
+    renderFunnelNavigation();
     if (focus) {
       const heading = radar ? $('.intro h1') : $('#feed-title');
       heading.tabIndex = -1; heading.focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: 'instant' });
@@ -628,13 +764,17 @@
       $('#filter-error').textContent = 'Informe um período válido, com início anterior ou igual ao fim.'; return;
     }
     state.filter = { start, end, query: $('#query').value.trim(), view: 'all', area: $('#filter-area').value, uf: $('#filter-uf').value };
+    state.monthView = null; state.focusedDate = null;
+    history.replaceState(null, '', routes.opportunities);
     if (state.route !== 'opportunities') { history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); }
     else renderFeed();
+    renderFunnelNavigation();
     closeFilter();
   });
   $('#filter-reset').addEventListener('click', () => {
     if (!state.meta?.defaultStart || !state.meta?.last) return;
     state.filter = { start: state.meta.defaultStart, end: state.meta.last, query: '', view: 'all', area: '', uf: '' };
+    state.monthView = null; state.focusedDate = null;
     history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); closeFilter();
   });
   document.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => {
@@ -733,8 +873,30 @@
   });
   document.querySelectorAll('[data-route]').forEach((link) => link.addEventListener('click', (event) => {
     event.preventDefault(); const route = link.dataset.route === 'radar' ? 'radar' : 'opportunities';
+    state.monthView = null; state.focusedDate = null;
+    if (route === 'opportunities' && state.meta?.defaultStart && state.meta?.last) {
+      state.filter = { ...(state.filter || {}), start: state.meta.defaultStart, end: state.meta.last, view: 'all' };
+    }
     history.pushState(null, '', routes[route]); showRoute(route, true);
   }));
+  $('#funnel-period-nav')?.addEventListener('click', (event) => {
+    const monthLink = event.target.closest('[data-funnel-month]');
+    const dayLink = event.target.closest('[data-funnel-day]');
+    if (!monthLink && !dayLink) return;
+    event.preventDefault();
+    if (monthLink) {
+      const month = monthLink.dataset.funnelMonth, bounds = monthBounds(month);
+      state.monthView = month; state.focusedDate = null;
+      state.filter = { ...(state.filter || {}), start: bounds.start, end: periodEndForMonth(month), view: 'all' };
+      history.pushState(null, '', `#mes-${month}`);
+    } else {
+      const day = dayLink.dataset.funnelDay;
+      state.monthView = null; state.focusedDate = day;
+      state.filter = { ...(state.filter || {}), start: day, end: day, view: 'all' };
+      history.pushState(null, '', `#dia-${day}`);
+    }
+    showRoute('opportunities', true);
+  });
   window.addEventListener('hashchange', () => showRoute(routeFromHash(), true));
   showRoute(routeFromHash());
   start();
