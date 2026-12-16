@@ -335,7 +335,7 @@
     const note = !config?.configured ? 'Defina os termos e execute para classificar os registros.'
       : pending ? `Aplicando ao histórico · ${number.format(config.cursor || 0)} percorridos; ${number.format(config.matched || 0)} relacionados até agora.`
       : `Filtro salvo · ${number.format(config.matched || 0)} relacionados; ${number.format(config.attention || 0)} quase aderentes com sinal do perfil.`;
-    return `<section class="related-editor" aria-label="Filtro global de relacionados"><div class="related-editor-head"><div><strong>Filtro de Relacionados</strong><p>Global · objeto, complemento, órgão, município e UF</p></div></div><form data-related-form="${esc(day.date)}"><div class="related-condition-list">${conditionRows(day)}</div><p class="related-logic-note">Contém aceita qualquer termo; Não contém exclui se qualquer termo aparecer. Separe por vírgula (até 12 termos).</p><div class="related-editor-foot"><p class="settings-note" data-related-status role="status">${esc(note)}</p><button class="primary-button" type="submit" data-related-submit>Executar</button></div></form></section>`;
+    return `<section class="related-editor" aria-label="Filtro global de relacionados"><div class="related-editor-head"><div><strong>Filtro de Relacionados</strong></div></div><form data-related-form="${esc(day.date)}"><div class="related-condition-list">${conditionRows(day)}</div><div class="related-editor-foot"><p class="settings-note sr-only" data-related-status role="status">${esc(note)}</p><button class="primary-button" type="submit" data-related-submit>Executar</button></div></form></section>`;
   }
   function aiHtml(day) {
     const s = dayState(day.date), report = s.report;
