@@ -736,6 +736,8 @@ class CollectorSupervisor:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--porta', type=int, default=8000)
+    parser.add_argument('--pausar-coletor', action='store_true',
+                        help='Inicia o painel preservando o coletor contínuo pausado.')
     parser.add_argument('--habilitar-ia', action='store_true',
                         help='Habilita chamadas externas de embeddings e análise LLM; requer modelos e chave no .env.')
     args = parser.parse_args()
@@ -748,6 +750,8 @@ def main():
     Handler.repository = Repository(databases=DATABASE_PATHS, catalog=catalog,
                                     pipeline_status=pipeline.status)
     supervisor = CollectorSupervisor()
+    if args.pausar_coletor:
+        supervisor.pause()
     logging.basicConfig(level=logging.INFO,
                         format='%(asctime)s %(levelname)s %(message)s',
                         handlers=[logging.StreamHandler(),
@@ -756,7 +760,8 @@ def main():
     bind_host = os.environ.get('INGROUP_BIND_HOST', '127.0.0.1')
     with ThreadingHTTPServer((bind_host, args.porta), Handler) as server:
         Handler.supervisor = supervisor
-        print(f'Painel: http://{bind_host}:{args.porta}/ — coletor supervisionado ativo', flush=True)
+        collector_state = 'coletor pausado' if args.pausar_coletor else 'coletor supervisionado ativo'
+        print(f'Painel: http://{bind_host}:{args.porta}/ — {collector_state}', flush=True)
         try:
             pipeline.start()
             supervisor.start()

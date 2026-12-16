@@ -86,9 +86,9 @@
         const weekStart = `${currentMonth}-${String(firstDay).padStart(2, '0')}`;
         const weekEnd = `${currentMonth}-${String(lastDay).padStart(2, '0')}`;
         const entries = days.filter((day) => day.date >= weekStart && day.date <= weekEnd).sort((a, b) => b.date.localeCompare(a.date));
+        if (!entries.length) continue;
         const totals = sum(entries), open = today >= weekStart && today <= weekEnd;
-        const daily = entries.length ? entries.map((day) => `<a class="nav-sublink ${state.focusedDate === day.date ? 'active' : ''}" href="#dia-${esc(day.date)}" data-funnel-day="${esc(day.date)}"><span>${esc(menuDayLabel(day.date))}</span>${countPills(day)}</a>`).join('')
-          : '<span class="nav-sublink funnel-empty-day">Sem registros</span>';
+        const daily = entries.map((day) => `<a class="nav-sublink ${state.focusedDate === day.date ? 'active' : ''}" href="#dia-${esc(day.date)}" data-funnel-day="${esc(day.date)}"><span>${esc(menuDayLabel(day.date))}</span>${countPills(day)}</a>`).join('');
         markup += `<details class="funnel-week" data-week="${week}" ${open ? 'open' : ''}><summary><span class="funnel-week-label">Semana ${week}/4</span>${countPills(totals)}</summary><div class="funnel-period-days">${daily}</div></details>`;
       }
       for (const period of periods.slice(1)) {
