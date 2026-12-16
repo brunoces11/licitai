@@ -103,6 +103,48 @@ class RelatedFilterTests(unittest.TestCase):
             self.assertEqual(new['related_status'], 'matched')
             self.assertEqual(new['related_filter_hash'], config['signature'])
 
+    def test_saved_search_survives_restart_filter_switch_and_catalog_change(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'catalog.sqlite3'
+            catalog = Catalog(path)
+            profile = self.Profile()
+            catalog.ingest('pncp.sqlite3', 0, [
+                self.row('identity', 'Identidade digital'),
+                self.row('passport', 'Passaporte eletrônico'),
+            ], profile)
+            args = {'start': '2026-12-14', 'end': '2026-12-14', 'stage': 'related',
+                    'limit': '20', 'offset': '0'}
+
+            catalog.save_related_configuration([
+                {'operator': 'contains', 'value': 'identidade'}])
+            while not catalog.reprocess_related_batch(10)[1]:
+                pass
+            first = catalog.records(args, ())
+            self.assertEqual([item['id'] for item in first['items']], ['identity'])
+            day_args = {'start': '2026-12-14', 'end': '2026-12-14', 'stage': 'base'}
+            first_days = catalog.days(day_args)
+
+            restarted = Catalog(path)  # O cache persistente também precisa sobreviver a uma nova instância.
+            restarted._records_uncached = lambda *unused: (_ for _ in ()).throw(AssertionError('cache miss'))
+            restarted._days_uncached = lambda *unused: (_ for _ in ()).throw(AssertionError('cache miss'))
+            self.assertEqual(restarted.records(args, ()), first)
+            self.assertEqual(restarted.days(day_args), first_days)
+
+            restarted = Catalog(path)
+            restarted.save_related_configuration([{'operator': 'contains', 'value': 'passaporte'}])
+            while not restarted.reprocess_related_batch(10)[1]:
+                pass
+            self.assertEqual([item['id'] for item in restarted.records(args, ())['items']], ['passport'])
+
+            restarted.save_related_configuration([{'operator': 'contains', 'value': 'identidade'}])
+            self.assertEqual(restarted.records(args, ()), first)
+
+            restarted.ingest('pncp.sqlite3', 0, [self.row('new', 'Identidade digital')], profile)
+            while not restarted.reprocess_related_batch(10)[1]:
+                pass
+            refreshed = restarted.records(args, ())
+            self.assertEqual({item['id'] for item in refreshed['items']}, {'identity', 'new'})
+
     def test_month_period_aggregates_counts_report_and_chat_scope(self):
         with tempfile.TemporaryDirectory() as folder:
             catalog = Catalog(Path(folder) / 'catalog.sqlite3')

@@ -16,7 +16,17 @@
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
+  const SEARCH_STATE_KEY = 'radar-opportunity-search-v1';
   let appearance = { theme: 'dark', palette: 'ingroupe' };
+
+  function persistSearchState() {
+    if (!state.filter) return;
+    try {
+      localStorage.setItem(SEARCH_STATE_KEY, JSON.stringify({
+        filter: state.filter, route: state.route, monthView: state.monthView, focusedDate: state.focusedDate,
+      }));
+    } catch { /* A busca continua disponível durante esta sessão. */ }
+  }
 
   async function api(path, params = {}) {
     const response = await fetch(`/api/${path}?${new URLSearchParams(params)}`, { cache: 'no-store' });
@@ -243,7 +253,9 @@
       const status = await api('pipeline');
       if (state.meta) {
         const previous = state.meta.pipeline?.imported || 0;
-        if (status.imported !== previous && Date.now() - pipelineRefreshAt > 15000) {
+        const previousRevision = state.meta.pipeline?.search_revision ?? 0;
+        const changed = status.imported !== previous || status.search_revision !== previousRevision;
+        if (changed && Date.now() - pipelineRefreshAt > 15000) {
           pipelineRefreshAt = Date.now();
           const meta = await api('bootstrap');
           renderMetadata(meta);
@@ -372,13 +384,15 @@
       const from = data.items.length ? data.page * limit + 1 : 0;
       const to = data.items.length ? data.page * limit + data.items.length : 0;
       if (stage === 'related') content += relatedEditor(day);
-      if (data.loading) content += '<p class="empty-state" role="status">Carregando registros salvos…</p>';
-      else if (data.error) content += `<p class="empty-state" role="alert">${errorText(data.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>`;
+      if (data.loading && !data.items.length) content += '<p class="empty-state" role="status">Carregando registros salvos…</p>';
+      else if (data.error && !data.items.length) content += `<p class="empty-state" role="alert">${errorText(data.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>`;
       else if (stage === 'relevant') {
         const direct = data.items.filter((item) => item.relatedStatus === 'matched' && item.status === 'potential');
         const attention = data.items.filter((item) => item.relatedStatus === 'attention' || item.status === 'insufficient');
         content += `<section class="relevant-results"><h4>Relevante <span class="day-tab-count">${number.format(Math.max(0, (day.relevant || 0) - (day.attention || 0)))}</span></h4>${resultsTable(direct, day, 'Relevante')}</section><section class="attention-subcard"><h4>Atenção <span class="day-tab-count">${number.format(day.attention || 0)}</span></h4><p>Quase passou no filtro ou exige validação do contexto.</p>${resultsTable(attention, day, 'Atenção')}</section>`;
       } else content += resultsTable(data.items, day, stage === 'data' ? 'Dados brutos' : 'Relacionados');
+      if (data.loading && data.items.length) content += '<p class="settings-note" role="status">Atualizando resultados…</p>';
+      if (data.error && data.items.length) content += `<p class="settings-note" role="status">Falha ao atualizar; resultados anteriores mantidos. ${errorText(data.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>`;
       const firstRecordsNote = day.period && total > 50 ? ' · mostrando os 50 primeiros por data mais recente' : '';
       footer = `<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(total)}${firstRecordsNote}</span><div class="day-actions">${pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${data.page === 0 || data.loading ? 'disabled' : ''}>Anterior</button><span>Página ${data.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${data.page >= pages - 1 || data.loading ? 'disabled' : ''}>Próxima</button>` : ''}${!day.period && total > 20 ? `<button type="button" class="day-action" data-expand>${data.expanded ? '20 por página' : '100 por página'}</button>` : ''}</div></div>`;
     }
@@ -636,15 +650,20 @@
       }), { total: 0, related: 0, relevant: 0, attention: 0, ai: 0 });
       const virtualDay = { date: bounds.start, ...summary, period: { type: 'month', month, start: bounds.start, end } };
       state.days = [virtualDay]; state.dayStates.clear(); state.shown = 1; state.busy = false;
-      $('#feed').innerHTML = dayHtml(virtualDay);
+      state.renderTarget = document.createElement('div');
+      state.renderTarget.innerHTML = dayHtml(virtualDay);
+      if (!$('#feed').querySelector('[data-day]')) $('#feed').innerHTML = state.renderTarget.innerHTML;
       $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
       await loadDay(virtualDay);
       if (generation !== state.generation) return;
-      $('#feed').innerHTML = dayHtml(virtualDay);
+      $('#feed').innerHTML = state.renderTarget.innerHTML;
+      state.renderTarget = null;
       renderFunnelNavigation();
     } catch (error) {
       if (generation !== state.generation) return;
-      $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
+      state.renderTarget = null;
+      if (!$('#feed').querySelector('[data-day]')) $('#feed').innerHTML = `<p class="empty-state" role="alert">${errorText(error)} <button class="day-action" type="button" data-refresh>Tentar novamente</button></p>`;
+      else $('#partial-note').textContent = `A atualização do catálogo falhou; os dados exibidos foram mantidos. ${errorText(error)}`;
       $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
     }
   }
@@ -708,6 +727,7 @@
   function showRoute(route, focus = false) {
     state.route = route === 'radar' ? 'radar' : 'opportunities';
     state.stage = 'base';
+    persistSearchState();
     const radar = state.route === 'radar';
     if (radar) { state.generation++; state.busy = false; }
     if ($('#radar-view')) $('#radar-view').hidden = !radar;
@@ -735,16 +755,32 @@
     if (state.bootstrapping) return;
     state.bootstrapping = true;
     try {
-      const [meta, related, config] = await Promise.all([api('bootstrap'), api('related-config'), api('funnel-config')]);
+      const meta = await api('bootstrap');
       renderMetadata(meta);
-      state.relatedConfig = related;
-      state.relatedDraft = related.conditions || [];
-      state.config = config;
+      try {
+        const saved = JSON.parse(localStorage.getItem(SEARCH_STATE_KEY));
+        if (saved?.filter && typeof saved.filter.start === 'string' && typeof saved.filter.end === 'string') {
+          state.filter = {
+            start: saved.filter.start, end: saved.filter.end,
+            query: typeof saved.filter.query === 'string' ? saved.filter.query : '',
+            view: 'all', area: typeof saved.filter.area === 'string' ? saved.filter.area : '',
+            uf: typeof saved.filter.uf === 'string' ? saved.filter.uf : '',
+          };
+        }
+      } catch { /* Usa o período padrão quando não há uma busca local salva. */ }
       if (!state.filter && meta.defaultStart && meta.last) state.filter = { start: meta.defaultStart, end: meta.last, query: '', view: 'all', area: '', uf: '' };
       if (state.filter) populateForm();
       $('#filter-toggle').disabled = !meta.last;
       showRoute(routeFromHash());
       if (meta.last) renderCandidateCount(meta);
+      Promise.all([api('related-config'), api('funnel-config')]).then(([related, config]) => {
+        state.relatedConfig = related;
+        state.relatedDraft = related.conditions || [];
+        state.config = config;
+        for (const day of state.days) replaceDay(day);
+      }).catch((error) => {
+        $('#partial-note').textContent = `As configurações auxiliares ainda não carregaram. ${errorText(error)}`;
+      });
     } catch (error) {
       $('#processed-count').textContent = 'Não foi possível consultar as bases';
       $('#partial-note').textContent = error.message;
@@ -787,6 +823,7 @@
     }
     state.filter = { start, end, query: $('#query').value.trim(), view: 'all', area: $('#filter-area').value, uf: $('#filter-uf').value };
     state.monthView = null; state.focusedDate = null;
+    persistSearchState();
     history.replaceState(null, '', routes.opportunities);
     if (state.route !== 'opportunities') { history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); }
     else renderFeed();
@@ -797,6 +834,7 @@
     if (!state.meta?.defaultStart || !state.meta?.last) return;
     state.filter = { start: state.meta.defaultStart, end: state.meta.last, query: '', view: 'all', area: '', uf: '' };
     state.monthView = null; state.focusedDate = null;
+    persistSearchState();
     history.replaceState(null, '', routes.opportunities); showRoute('opportunities'); closeFilter();
   });
   document.querySelectorAll('[data-preset]').forEach((button) => button.addEventListener('click', () => {
@@ -917,6 +955,7 @@
       state.filter = { ...(state.filter || {}), start: day, end: day, view: 'all' };
       history.pushState(null, '', `#dia-${day}`);
     }
+    persistSearchState();
     showRoute('opportunities', true);
   });
   window.addEventListener('hashchange', () => showRoute(routeFromHash(), true));
