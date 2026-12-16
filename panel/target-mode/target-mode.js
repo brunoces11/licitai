@@ -6,8 +6,10 @@
   var layer = null;
   var hoverBox = null;
   var hoverLabel = null;
+  var hoverSpacing = null;
+  var hoverMetrics = null;
   var badge = null;
-  var hoverTarget = null;
+  var pointer = null;
   var suppressClickUntil = 0;
   var selectedItems = [];
   var selectedElements = [];
@@ -453,6 +455,87 @@
     return item;
   }
 
+  function getBoxModel(element) {
+    const style = window.getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    const sides = ["top", "right", "bottom", "left"];
+    const readSides = (prefix, suffix = "") => sides.map((side) => style.getPropertyValue(`${prefix}-${side}${suffix}`).trim() || "0px");
+    const pixels = (value) => /^-?(?:\d*\.)?\d+px$/.test(value) ? parseFloat(value) : 0;
+    const marginText = readSides("margin");
+    const paddingText = readSides("padding");
+    const margin = marginText.map(pixels);
+    const padding = paddingText.map(pixels);
+    const border = readSides("border", "-width").map(pixels);
+    const regions = [];
+    let note = "";
+
+    // A bounding rectangle is not a box-model polygon for SVG, wrapped inline
+    // fragments, rotations, skew, perspective, or reflected transforms.
+    if (element instanceof SVGElement || element.getClientRects().length > 1 || style.display === "inline") {
+      note = "Spacing geometry unavailable for SVG or inline fragments.";
+    }
+    let ancestor = element;
+    while (ancestor && !note) {
+      const ancestorStyle = window.getComputedStyle(ancestor);
+      const matrix = new DOMMatrixReadOnly(ancestorStyle.transform === "none" ? undefined : ancestorStyle.transform);
+      const scale = ancestorStyle.scale;
+      if (!matrix.is2D || matrix.b !== 0 || matrix.c !== 0 || matrix.a <= 0 || matrix.d <= 0 ||
+          (ancestorStyle.rotate && ancestorStyle.rotate !== "none" && !/^0(?:deg|rad|turn)?$/.test(ancestorStyle.rotate)) ||
+          (scale && scale !== "none" && scale.split(/\s+/).some((value) => parseFloat(value) <= 0)) ||
+          ancestorStyle.perspective !== "none") {
+        note = "Spacing geometry unavailable for rotated, skewed, reflected or 3D targets.";
+      }
+      ancestor = ancestor.parentElement;
+    }
+
+    const cssWidth = parseFloat(style.width);
+    const cssHeight = parseFloat(style.height);
+    const layoutWidth = cssWidth + (style.boxSizing === "border-box" ? 0 : padding[1] + padding[3] + border[1] + border[3]);
+    const layoutHeight = cssHeight + (style.boxSizing === "border-box" ? 0 : padding[0] + padding[2] + border[0] + border[2]);
+    if (!(layoutWidth > 0 && layoutHeight > 0)) note = note || "Spacing geometry unavailable for this layout box.";
+
+    if (!note) {
+      const sx = rect.width / layoutWidth;
+      const sy = rect.height / layoutHeight;
+      const add = (kind, top, left, width, height) => {
+        if (width > 0 && height > 0) regions.push({ kind, top, left, width, height });
+      };
+      // Only positive margins create an outward area. Negative margins remain
+      // signed in the readout; they must not masquerade as positive spacing.
+      const mt = Math.max(0, margin[0]) * sy;
+      const mr = Math.max(0, margin[1]) * sx;
+      const mb = Math.max(0, margin[2]) * sy;
+      const ml = Math.max(0, margin[3]) * sx;
+      add("margin", rect.top - mt, rect.left - ml, rect.width + ml + mr, mt);
+      add("margin", rect.bottom, rect.left - ml, rect.width + ml + mr, mb);
+      add("margin", rect.top, rect.left - ml, ml, rect.height);
+      add("margin", rect.top, rect.right, mr, rect.height);
+
+      const innerTop = rect.top + border[0] * sy;
+      const innerLeft = rect.left + border[3] * sx;
+      const innerWidth = Math.max(0, rect.width - (border[1] + border[3]) * sx);
+      const innerHeight = Math.max(0, rect.height - (border[0] + border[2]) * sy);
+      const pt = Math.min(innerHeight, padding[0] * sy);
+      const pb = Math.min(Math.max(0, innerHeight - pt), padding[2] * sy);
+      const pl = Math.min(innerWidth, padding[3] * sx);
+      const pr = Math.min(Math.max(0, innerWidth - pl), padding[1] * sx);
+      const contentWidth = Math.max(0, innerWidth - pl - pr);
+      const contentHeight = Math.max(0, innerHeight - pt - pb);
+      add("padding", innerTop, innerLeft, innerWidth, pt);
+      add("padding", innerTop + innerHeight - pb, innerLeft, innerWidth, pb);
+      add("padding", innerTop + pt, innerLeft, pl, contentHeight);
+      add("padding", innerTop + pt, innerLeft + innerWidth - pr, pr, contentHeight);
+      add("content", innerTop + pt, innerLeft + pl, contentWidth, contentHeight);
+    }
+
+    return {
+      regions,
+      margin: marginText.join(" "),
+      padding: paddingText.join(" "),
+      note: [note, margin.some((value) => value < 0) ? "Negative margins are shown as signed values only." : ""].filter(Boolean).join(" "),
+    };
+  }
+
   function createBox(element) {
     var visualElement = getUsefulBoxElement(element);
     var rect = visualElement.getBoundingClientRect();
@@ -464,6 +547,7 @@
 
     return {
       key: getStructuralLocator(element, getOwnerScope(element)) || getTargetPath(element),
+      boxModel: getBoxModel(visualElement),
       top: rect.top,
       left: rect.left,
       width: rect.width,
@@ -574,6 +658,8 @@
   }
 
   function hideHoverBox() {
+    if (hoverSpacing) hoverSpacing.replaceChildren();
+    if (hoverMetrics) hoverMetrics.style.display = "none";
     if (hoverBox) hoverBox.style.display = "none";
     if (hoverLabel) hoverLabel.style.display = "none";
   }
@@ -585,7 +671,6 @@
   }
 
   function updateHoverFromTarget(target) {
-    hoverTarget = target;
 
     if (!target || !hoverBox || !hoverLabel) {
       hideHoverBox();
@@ -593,8 +678,34 @@
     }
 
     var box = createBox(target);
-    if (!box || isSelectedBox(box)) {
+    if (!box) {
       hideHoverBox();
+      return;
+    }
+
+    hoverSpacing.replaceChildren();
+    box.boxModel.regions.forEach(function (region) {
+      var node = document.createElement("div");
+      node.className = "target-mode-spacing target-mode-" + region.kind;
+      node.style.top = region.top + "px";
+      node.style.left = region.left + "px";
+      node.style.width = region.width + "px";
+      node.style.height = region.height + "px";
+      hoverSpacing.appendChild(node);
+    });
+    hoverMetrics.replaceChildren();
+    [box.label, "Order: top / right / bottom / left", "Margin: " + box.boxModel.margin, "Padding: " + box.boxModel.padding, box.boxModel.note].forEach(function (text, index) {
+      if (!text) return;
+      var row = document.createElement("div");
+      row.textContent = text;
+      row.className = ["target-mode-metrics-title", "", "target-mode-margin-value", "target-mode-padding-value", ""][index];
+      hoverMetrics.appendChild(row);
+    });
+    hoverMetrics.style.display = "block";
+
+    if (isSelectedBox(box)) {
+      hoverBox.style.display = "none";
+      hoverLabel.style.display = "none";
       return;
     }
 
@@ -649,7 +760,6 @@
     selectedItems = [];
     selectedElements = [];
     selectedBoxes = [];
-    hoverTarget = null;
     document.body.classList.add("target-mode-enabled");
 
     layer = document.createElement("div");
@@ -669,12 +779,19 @@
     badge.className = "target-mode-badge";
     badge.textContent = "Target mode active";
 
+    hoverSpacing = document.createElement("div");
+    hoverMetrics = document.createElement("div");
+    hoverMetrics.className = "target-mode-metrics";
+    hoverMetrics.style.display = "none";
+    layer.appendChild(hoverSpacing);
+    layer.appendChild(hoverMetrics);
     layer.appendChild(hoverBox);
     layer.appendChild(hoverLabel);
     layer.appendChild(badge);
     syncLayerHost();
 
     window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointerout", onPointerOut, true);
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("mousedown", onBlockedMouseEvent, true);
     window.addEventListener("mouseup", onBlockedMouseEvent, true);
@@ -692,9 +809,10 @@
     selectedItems = [];
     selectedElements = [];
     selectedBoxes = [];
-    hoverTarget = null;
     document.body.classList.remove("target-mode-enabled");
     window.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("pointerout", onPointerOut, true);
+    pointer = null;
     window.removeEventListener("pointerdown", onPointerDown, true);
     window.removeEventListener("mousedown", onBlockedMouseEvent, true);
     window.removeEventListener("mouseup", onBlockedMouseEvent, true);
@@ -709,18 +827,21 @@
     layer = null;
     hoverBox = null;
     hoverLabel = null;
+    hoverSpacing = null;
+    hoverMetrics = null;
     badge = null;
   }
 
   function onPointerMove(event) {
     syncLayerHost();
+    pointer = { x: event.clientX, y: event.clientY };
     updateHoverFromTarget(getPointTarget(event.clientX, event.clientY));
   }
 
   function onPointerDown(event) {
+    pointer = { x: event.clientX, y: event.clientY };
     stopTargetModeEvent(event);
     if (event.button !== 0) return;
-
     suppressClickUntil = performance.now() + 650;
     inspectTarget(getPointTarget(event.clientX, event.clientY) || getEventTarget(event.target), event.ctrlKey || event.metaKey);
   }
@@ -730,15 +851,23 @@
   }
 
   function onClick(event) {
+    pointer = { x: event.clientX, y: event.clientY };
     stopTargetModeEvent(event);
 
     if (performance.now() < suppressClickUntil) return;
     inspectTarget(getPointTarget(event.clientX, event.clientY) || getEventTarget(event.target), event.ctrlKey || event.metaKey);
   }
 
+  function onPointerOut(event) {
+    if (!event.relatedTarget) {
+      pointer = null;
+      updateHoverFromTarget(null);
+    }
+  }
+
   function onScrollOrResize() {
     syncLayerHost();
-    updateHoverFromTarget(hoverTarget);
+    updateHoverFromTarget(pointer ? getPointTarget(pointer.x, pointer.y) : null);
     refreshSelectedBoxes();
   }
 
