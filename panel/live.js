@@ -12,7 +12,7 @@
   const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
-  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0 };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0, navigationLoadedKey: '' };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
@@ -60,8 +60,38 @@
     const bounds = monthBounds(month);
     return month === today.slice(0, 7) ? today : bounds.end;
   }
-  function countPills(day = {}) {
-    return `<span class="funnel-week-counts" aria-label="${number.format(day.related || 0)} relacionados, ${number.format(day.relevant || 0)} relevantes, ${number.format(day.ai || 0)} analisados pela IA"><span class="nav-count" title="Relacionados"><small>R</small>${number.format(day.related || 0)}</span><span class="nav-count" title="Relevantes"><small>Rv</small>${number.format(day.relevant || 0)}</span><span class="nav-count" title="Analisados pela IA"><small>IA</small>${number.format(day.ai || 0)}</span></span>`;
+  function countPills(day = {}, { loading = false, unavailable = false } = {}) {
+    const value = (count) => loading ? '<span class="funnel-count-spinner" aria-hidden="true"></span>'
+      : unavailable ? '—' : number.format(count || 0);
+    const label = loading ? 'Carregando contagens' : unavailable ? 'Contagens indisponíveis'
+      : `${number.format(day.related || 0)} relacionados, ${number.format(day.relevant || 0)} relevantes, ${number.format(day.ai || 0)} analisados pela IA`;
+    return `<span class="funnel-week-counts" aria-label="${label}"><span class="nav-count" title="Relacionados"><small>R</small>${value(day.related)}</span><span class="nav-count" title="Relevantes"><small>Rv</small>${value(day.relevant)}</span><span class="nav-count" title="Analisados pela IA"><small>IA</small>${value(day.ai)}</span></span>`;
+  }
+  function renderFunnelMarkup(days, { loading = false, unavailable = false, today, currentMonth, bounds, periods } = {}) {
+    const sum = (entries) => entries.reduce((total, day) => ({
+      related: total.related + (day.related || 0), relevant: total.relevant + (day.relevant || 0), ai: total.ai + (day.ai || 0),
+    }), { related: 0, relevant: 0, ai: 0 });
+    let markup = `<p class="funnel-period-title">${esc(monthLabel(currentMonth))}</p>`;
+    const currentWeek = Math.min(4, Math.ceil(Number(today.slice(8, 10)) * 4 / bounds.lastDay));
+    const weekOrder = [...Array.from({ length: currentWeek }, (_, i) => currentWeek - i), ...Array.from({ length: 4 - currentWeek }, (_, i) => currentWeek + i + 1)];
+    for (const week of weekOrder) {
+      const firstDay = Math.floor((week - 1) * bounds.lastDay / 4) + 1;
+      const lastDay = Math.floor(week * bounds.lastDay / 4);
+      const weekStart = `${currentMonth}-${String(firstDay).padStart(2, '0')}`;
+      const weekEnd = `${currentMonth}-${String(lastDay).padStart(2, '0')}`;
+      const entries = days.filter((day) => day.date >= weekStart && day.date <= weekEnd).sort((a, b) => b.date.localeCompare(a.date));
+      if (!entries.length && !loading && !unavailable) continue;
+      const totals = sum(entries), open = today >= weekStart && today <= weekEnd;
+      const daily = entries.map((day) => `<a class="nav-sublink ${state.focusedDate === day.date ? 'active' : ''}" href="#dia-${esc(day.date)}" data-funnel-day="${esc(day.date)}"><span>${esc(menuDayLabel(day.date))}</span>${countPills(day, { loading, unavailable })}</a>`).join('');
+      markup += `<details class="funnel-week" data-week="${week}" ${open ? 'open' : ''}><summary><span class="funnel-week-label">Semana ${week}/4</span>${countPills(totals, { loading, unavailable })}</summary><div class="funnel-period-days">${daily}</div></details>`;
+    }
+    for (const period of periods.slice(1)) {
+      const monthDays = days.filter((day) => day.date >= period.start && day.date <= period.end);
+      const totals = sum(monthDays);
+      markup += `<a class="nav-sublink funnel-month-link ${state.monthView === period.month ? 'active' : ''}" href="#mes-${esc(period.month)}" data-funnel-month="${esc(period.month)}"><span>${esc(monthLabel(period.month, { month: 'long' }))}</span>${countPills(totals, { loading, unavailable })}</a>`;
+    }
+    if (unavailable) markup += '<p class="funnel-nav-error" role="status">Contagens indisponíveis.</p>';
+    return markup;
   }
   function renderFunnelNavigation() {
     const target = $('#funnel-period-nav');
@@ -70,35 +100,27 @@
     const today = saoPauloToday(), currentMonth = today.slice(0, 7), bounds = monthBounds(currentMonth);
     const periods = [currentMonth, monthShift(currentMonth, -1), monthShift(currentMonth, -2), monthShift(currentMonth, -3)]
       .map((month) => ({ month, ...monthBounds(month), end: periodEndForMonth(month, today) }));
-    const start = periods[3].start;
     const filter = state.filter || {};
-    api('days', { start, end: today, stage: 'base', query: filter.query || '', uf: filter.uf || '', area: filter.area || '' }).then(({ days }) => {
+    const key = JSON.stringify([today, filter.query || '', filter.uf || '', filter.area || '']);
+    const loadingDays = Array.from({ length: Number(today.slice(8, 10)) }, (_, i) => ({
+      date: `${currentMonth}-${String(i + 1).padStart(2, '0')}`,
+    }));
+    const hasData = state.navigationLoadedKey === key;
+    if (!hasData) {
+      target.setAttribute('aria-busy', 'true');
+      target.innerHTML = renderFunnelMarkup(loadingDays, { loading: true, today, currentMonth, bounds, periods });
+    }
+    api('days', { start: periods[3].start, end: today, stage: 'base', query: filter.query || '', uf: filter.uf || '', area: filter.area || '' }).then(({ days }) => {
       if (request !== state.navigationRequest) return;
-      const sum = (entries) => entries.reduce((total, day) => ({
-        related: total.related + (day.related || 0), relevant: total.relevant + (day.relevant || 0), ai: total.ai + (day.ai || 0),
-      }), { related: 0, relevant: 0, ai: 0 });
-      let markup = `<p class="funnel-period-title">${esc(monthLabel(currentMonth))}</p>`;
-      const currentWeek = Math.min(4, Math.ceil(Number(today.slice(8, 10)) * 4 / bounds.lastDay));
-      const weekOrder = [...Array.from({ length: currentWeek }, (_, i) => currentWeek - i), ...Array.from({ length: 4 - currentWeek }, (_, i) => currentWeek + i + 1)];
-      for (const week of weekOrder) {
-        const firstDay = Math.floor((week - 1) * bounds.lastDay / 4) + 1;
-        const lastDay = Math.floor(week * bounds.lastDay / 4);
-        const weekStart = `${currentMonth}-${String(firstDay).padStart(2, '0')}`;
-        const weekEnd = `${currentMonth}-${String(lastDay).padStart(2, '0')}`;
-        const entries = days.filter((day) => day.date >= weekStart && day.date <= weekEnd).sort((a, b) => b.date.localeCompare(a.date));
-        if (!entries.length) continue;
-        const totals = sum(entries), open = today >= weekStart && today <= weekEnd;
-        const daily = entries.map((day) => `<a class="nav-sublink ${state.focusedDate === day.date ? 'active' : ''}" href="#dia-${esc(day.date)}" data-funnel-day="${esc(day.date)}"><span>${esc(menuDayLabel(day.date))}</span>${countPills(day)}</a>`).join('');
-        markup += `<details class="funnel-week" data-week="${week}" ${open ? 'open' : ''}><summary><span class="funnel-week-label">Semana ${week}/4</span>${countPills(totals)}</summary><div class="funnel-period-days">${daily}</div></details>`;
-      }
-      for (const period of periods.slice(1)) {
-        const monthDays = days.filter((day) => day.date >= period.start && day.date <= period.end);
-        const totals = sum(monthDays);
-        markup += `<a class="nav-sublink funnel-month-link ${state.monthView === period.month ? 'active' : ''}" href="#mes-${esc(period.month)}" data-funnel-month="${esc(period.month)}"><span>${esc(monthLabel(period.month, { month: 'long' }))}</span>${countPills(totals)}</a>`;
-      }
-      target.innerHTML = markup;
+      state.navigationLoadedKey = key;
+      target.setAttribute('aria-busy', 'false');
+      target.innerHTML = renderFunnelMarkup(days, { today, currentMonth, bounds, periods });
     }).catch(() => {
-      if (request === state.navigationRequest) target.innerHTML = '<p class="funnel-nav-error">Contagens indisponíveis.</p>';
+      if (request !== state.navigationRequest) return;
+      if (!hasData) {
+        target.setAttribute('aria-busy', 'false');
+        target.innerHTML = renderFunnelMarkup(loadingDays, { unavailable: true, today, currentMonth, bounds, periods });
+      }
     });
   }
 

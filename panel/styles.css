@@ -74,6 +74,8 @@ h1,h2,p { margin:0; }
 .funnel-week-counts { display:flex; min-width:0; gap:3px; margin-left:auto; }
 .funnel-week-counts .nav-count { display:inline-flex; align-items:baseline; gap:2px; min-width:0; margin-left:0; padding:1px 3px; font-size:calc(9px + 1pt); white-space:nowrap; }
 .funnel-week-counts .nav-count small { color:var(--muted); font-size:calc(7px + 1pt); font-weight:600; }
+.funnel-count-spinner { display:inline-block; width:8px; height:8px; flex:none; border:1px solid color-mix(in srgb,var(--muted) 35%,transparent); border-top-color:var(--accent); border-radius:50%; vertical-align:middle; animation:funnel-count-spin .75s linear infinite; }
+@keyframes funnel-count-spin { to { transform:rotate(360deg); } }
 .funnel-period-days { display:grid; gap:1px; padding:0 0 3px 5px; }
 .funnel-period-days .nav-sublink { min-height:30px; padding:3px 6px; font-size:calc(11px + 1pt); }
 .funnel-empty-day { opacity:.75; pointer-events:none; }
