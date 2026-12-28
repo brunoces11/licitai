@@ -939,7 +939,13 @@ class Catalog:
         except ValueError:
             raise ValueError('Dia inválido.') from None
 
-    def ai_report(self, day=None, start=None, end=None, filters=None):
+    def ai_report(self, day=None, start=None, end=None, filters=None, limit=50, offset=0):
+        try:
+            limit, offset = int(limit), int(offset)
+        except (TypeError, ValueError):
+            raise ValueError('Paginação do relatório inválida.') from None
+        if not 1 <= limit <= 50 or offset < 0:
+            raise ValueError('Paginação do relatório inválida.')
         if day:
             start = end = day
         lower, upper = self._period_bounds(start, end)
@@ -965,11 +971,13 @@ class Catalog:
                 llm_status,llm_classification,llm_score,llm_summary,reason,areas_json
                 FROM records{where} AND llm_status='completed'
                 ORDER BY CASE llm_classification WHEN 'highlight' THEN 0 ELSE 1 END,
-                    llm_score DESC,numero_controle LIMIT 50''', params).fetchall()
+                    llm_score DESC,numero_controle LIMIT ? OFFSET ?''',
+                params + [limit, offset]).fetchall()
         return {'day': day, 'start': lower, 'end': (dt.date.fromisoformat(upper) - dt.timedelta(days=1)).isoformat(),
                 'configured': True, 'total': counts['total'] or 0,
                 'analyzed': counts['analyzed'] or 0, 'pending': counts['pending'] or 0,
                 'highlights': counts['highlights'] or 0, 'attention': counts['attention'] or 0,
+                'limit': limit, 'offset': offset,
                 'items': [{'id': row['numero_controle'], 'title': row['objeto'], 'org': row['orgao'],
                            'city': row['municipio'], 'uf': row['uf'], 'status': row['relevant_status'],
                            'classification': row['llm_classification'], 'score': row['llm_score'],

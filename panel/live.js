@@ -12,7 +12,7 @@
   const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
-  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, detailId: null, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0, navigationLoadedKey: '' };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, detailId: null, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0, navigationLoadedKey: '', navigationMonth: '' };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
@@ -289,6 +289,7 @@
     if (!target || !state.meta?.last) return;
     const request = ++state.navigationRequest;
     const today = saoPauloToday(), currentMonth = today.slice(0, 7), bounds = monthBounds(currentMonth);
+    state.navigationMonth = currentMonth;
     const periods = [currentMonth, monthShift(currentMonth, -1), monthShift(currentMonth, -2), monthShift(currentMonth, -3)]
       .map((month) => ({ month, ...monthBounds(month), end: periodEndForMonth(month, today) }));
     const filter = state.filter || {};
@@ -478,7 +479,8 @@
   }
   function dayState(date) {
     if (!state.dayStates.has(date)) state.dayStates.set(date, {
-      stage: 'data', views: new Map(), report: null, reportLoading: false, reportError: null,
+      stage: 'data', views: new Map(), report: null, reportPage: 0, reportRequest: 0,
+      reportOpen: false, settingsOpen: false, reportLoading: false, reportError: null,
       messages: [], chatLoading: false, chatError: null, chatLoaded: false, focusedRecordId: null,
     });
     return state.dayStates.get(date);
@@ -486,7 +488,7 @@
   function viewState(day, stage) {
     const stateForDay = dayState(day.date);
     if (!stateForDay.views.has(stage)) stateForDay.views.set(stage, {
-      page: 0, expanded: false, items: [], loading: false, error: null, request: 0,
+      page: 0, total: null, expanded: false, items: [], loading: false, error: null, request: 0,
     });
     return stateForDay.views.get(stage);
   }
@@ -540,15 +542,22 @@
     const summary = !report ? 'Carregando análises salvas…' : !report.configured ? 'Configure e execute o filtro de Relacionados para selecionar os registros.'
       : !enabled && !report.analyzed ? `${number.format(report.total || 0)} registros elegíveis; chamadas de embeddings e LLM desativadas no servidor.`
       : `${number.format(report.analyzed)} analisados · ${number.format(report.pending)} aguardando · ${number.format(report.highlights)} destaques · ${number.format(report.attention)} atenção`;
-    const items = report?.items?.length ? `<p class="settings-note">Exibindo até ${number.format(report.items.length)} análises de ${number.format(report.analyzed || 0)} concluídas.</p><ul class="ai-report-list">${report.items.map((item) => `<li><strong>${esc(item.title || 'Objeto não informado')}</strong><span>${item.score === null ? 'Sem nota' : `Nota ${number.format(item.score)}`} · ${esc(item.org || 'Órgão não informado')}</span><p>${esc(item.summary || item.reason || '')}</p></li>`).join('')}</ul>` : `<p class="empty-state">Ainda não há análises persistidas para ${periodLabel}.</p>`;
+    const items = report?.items?.length ? `<ul class="ai-report-list">${report.items.map((item) => `<li><strong>${esc(item.title || 'Objeto não informado')}</strong><span>${item.score === null ? 'Sem nota' : `Nota ${number.format(item.score)}`} · ${esc(item.org || 'Órgão não informado')}</span><p>${esc(item.summary || item.reason || '')}</p></li>`).join('')}</ul>` : `<p class="empty-state">Ainda não há análises persistidas para ${periodLabel}.</p>`;
+    const reportLimit = report?.limit || 50;
+    const reportPages = Math.max(1, Math.ceil((report?.analyzed || 0) / reportLimit));
+    const reportFrom = report?.items?.length ? (report.offset || 0) + 1 : 0;
+    const reportTo = report?.items?.length ? (report.offset || 0) + report.items.length : 0;
+    const reportPager = report?.configured && reportPages > 1
+      ? `<div class="day-actions" aria-label="Paginação do relatório de IA"><span>Exibindo ${number.format(reportFrom)}–${number.format(reportTo)} de ${number.format(report.analyzed)} análises</span><button type="button" class="day-action" data-ai-page="prev" ${s.reportPage === 0 || s.reportLoading ? 'disabled' : ''}>Anterior</button><span>Página ${s.reportPage + 1} de ${reportPages}</span><button type="button" class="day-action" data-ai-page="next" ${s.reportPage >= reportPages - 1 || s.reportLoading ? 'disabled' : ''}>Próxima</button></div>`
+      : '';
     const reportArea = s.reportLoading ? '<p class="empty-state" role="status">Consultando análises salvas…</p>'
       : s.reportError ? `<p class="empty-state" role="alert">${errorText(s.reportError)} <button type="button" class="day-action" data-retry>Atualizar</button></p>`
-      : `<details class="ai-report" ${report?.analyzed ? '' : 'open'}><summary>${esc(reportLabel)} · ${esc(summary)}</summary><div class="ai-report-body"><p>Resumo formado pelas análises individuais já persistidas; abrir esta aba não gera novas chamadas.</p>${items}</div></details>`;
+      : `<details class="ai-report" ${s.reportOpen || !report?.analyzed ? 'open' : ''}><summary>${esc(reportLabel)} · ${esc(summary)}</summary><div class="ai-report-body"><p>Resumo formado pelas análises individuais já persistidas; abrir esta aba não gera novas chamadas.</p>${items}${reportPager}</div></details>`;
     const messages = s.messages.map((message) => `<div class="chat-message ${message.role === 'assistant' ? 'assistant' : 'user'}"><strong>${message.role === 'assistant' ? 'IA' : 'Você'}</strong><p>${esc(message.content)}</p></div>`).join('');
     const chatNote = !enabled ? 'Chat indisponível: chamadas de IA estão desativadas no servidor.' : s.chatError ? esc(s.chatError) : '';
     const chat = `<section class="ai-chat"><h4>Converse sobre ${periodLabel}</h4><div class="chat-messages" data-chat-messages="${esc(day.date)}" aria-live="polite">${s.chatLoading ? '<p role="status">Carregando conversa…</p>' : messages || `<p class="empty-state">Faça uma pergunta sobre os registros de ${periodLabel}.</p>`}</div><form data-chat-form="${esc(day.date)}"><label class="sr-only" for="chat-question-${esc(day.date)}">Pergunta sobre ${periodLabel}</label><textarea id="chat-question-${esc(day.date)}" data-chat-question rows="2" maxlength="4000" placeholder="Pergunte sobre os registros de ${periodLabel}" ${enabled ? '' : 'disabled'} required></textarea><button class="primary-button" type="submit" ${enabled ? '' : 'disabled'}>Enviar</button></form><p class="settings-note" data-chat-status role="status">${chatNote}</p></section>`;
     const config = state.config;
-    const settings = `<details class="ai-settings"><summary>Configurar análise</summary><div><label>Instrução para o LLM<textarea data-ai-prompt rows="5" maxlength="4000">${esc(config?.prompt || '')}</textarea></label><label>Nota mínima para destaque <output data-ai-threshold-value>${number.format(config?.threshold ?? 80)}</output><input data-ai-threshold type="range" min="0" max="100" step="5" value="${config?.threshold ?? 80}"></label><button type="button" class="primary-button" data-ai-save>Salvar configuração</button><p class="settings-note" data-ai-config-status>${config ? 'Configuração salva no catálogo.' : 'Carregando configuração…'}</p><p class="ai-gate-note">${enabled ? 'Chamadas habilitadas na inicialização do servidor.' : 'Chamadas externas permanecem desativadas.'}</p></div></details>`;
+    const settings = `<details class="ai-settings" ${s.settingsOpen ? 'open' : ''}><summary>Configurar análise</summary><div><label>Instrução para o LLM<textarea data-ai-prompt rows="5" maxlength="4000">${esc(config?.prompt || '')}</textarea></label><label>Nota mínima para destaque <output data-ai-threshold-value>${number.format(config?.threshold ?? 80)}</output><input data-ai-threshold type="range" min="0" max="100" step="5" value="${config?.threshold ?? 80}"></label><button type="button" class="primary-button" data-ai-save>Salvar configuração</button><p class="settings-note" data-ai-config-status>${config ? 'Configuração salva no catálogo.' : 'Carregando configuração…'}</p><p class="ai-gate-note">${enabled ? 'Chamadas habilitadas na inicialização do servidor.' : 'Chamadas externas permanecem desativadas.'}</p></div></details>`;
     return `<section class="ai-day-panel"><h4>IA · ${esc(day.period ? monthLabel(day.period.month) : dateTabLabel(day.date))}</h4>${reportArea}${chat}${settings}</section>`;
   }
   function dayHtml(day) {
@@ -561,9 +570,9 @@
     let footer = '';
     if (stage === 'ai') content = aiHtml(day);
     else {
-      const total = stage === 'data' ? day.total : stage === 'related' ? day.related || 0 : day.relevant || 0;
+      const total = data.total ?? (stage === 'data' ? day.total : stage === 'related' ? day.related || 0 : day.relevant || 0);
       const limit = day.period ? 50 : data.expanded ? 100 : 20;
-      const pages = day.period ? 1 : Math.max(1, Math.ceil(total / limit));
+      const pages = Math.max(1, Math.ceil(total / limit));
       const from = data.items.length ? data.page * limit + 1 : 0;
       const to = data.items.length ? data.page * limit + data.items.length : 0;
       if (stage === 'related') content += relatedEditor(day);
@@ -576,8 +585,7 @@
       } else content += resultsTable(data.items, day, stage === 'data' ? 'Dados brutos' : 'Relacionados');
       if (data.loading && data.items.length) content += '<p class="settings-note" role="status">Atualizando resultados…</p>';
       if (data.error && data.items.length) content += `<p class="settings-note" role="status">Falha ao atualizar; resultados anteriores mantidos. ${errorText(data.error)} <button type="button" class="day-action" data-retry>Tentar novamente</button></p>`;
-      const firstRecordsNote = day.period && total > 50 ? ' · mostrando os 50 primeiros por data mais recente' : '';
-      footer = `<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(total)}${firstRecordsNote}</span><div class="day-actions">${pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${data.page === 0 || data.loading ? 'disabled' : ''}>Anterior</button><span>Página ${data.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${data.page >= pages - 1 || data.loading ? 'disabled' : ''}>Próxima</button>` : ''}${!day.period && total > 20 ? `<button type="button" class="day-action" data-expand>${data.expanded ? '20 por página' : '100 por página'}</button>` : ''}</div></div>`;
+      footer = `<div class="day-footer"><span>Mostrando ${number.format(from)}–${number.format(to)} de ${number.format(total)}</span><div class="day-actions">${pages > 1 ? `<button type="button" class="day-action" data-page="prev" ${data.page === 0 || data.loading ? 'disabled' : ''}>Anterior</button><span>Página ${data.page + 1} de ${pages}</span><button type="button" class="day-action" data-page="next" ${data.page >= pages - 1 || data.loading ? 'disabled' : ''}>Próxima</button>` : ''}${!day.period && total > 20 ? `<button type="button" class="day-action" data-expand>${data.expanded ? '20 por página' : '100 por página'}</button>` : ''}</div></div>`;
     }
     const periodLabel = day.period ? monthLabel(day.period.month) : dateTabLabel(day.date);
     return `<article class="day-card" data-day="${esc(day.date)}" aria-busy="${stage !== 'ai' && data.loading}"><div class="day-tabs" role="tablist" aria-label="Resultados de ${esc(periodLabel)}">${tabs}</div><div class="day-panel" id="panel-${esc(day.date)}" role="tabpanel" aria-labelledby="tab-${esc(day.date)}-${stage}">${content}</div>${footer}</article>`;
@@ -605,28 +613,37 @@
     } catch (error) { s.chatError = error.message; }
     finally { s.chatLoading = false; replaceDay(day); }
   }
-  async function loadAiDay(day, focus) {
+  async function loadAiDay(day, focus, requestedPage = dayState(day.date).reportPage) {
     const s = dayState(day.date);
-    const generation = state.generation;
+    const generation = state.generation, request = ++s.reportRequest;
     s.reportLoading = true; s.reportError = null; replaceDay(day);
     try {
       if (!state.config) state.config = await api('funnel-config');
-      const report = await api('ai-report', day.period
-        ? { start: day.period.start, end: day.period.end, ...state.filter }
-        : { day: day.date, ...state.filter });
-      if (generation === state.generation) s.report = report;
-    } catch (error) { if (generation === state.generation) s.reportError = error; }
+      const params = { query: state.filter.query || '', uf: state.filter.uf || '', area: state.filter.area || '', limit: 50, offset: requestedPage * 50 };
+      if (day.period) Object.assign(params, { start: day.period.start, end: day.period.end });
+      else params.day = day.date;
+      const report = await api('ai-report', params);
+      if (generation !== state.generation || request !== s.reportRequest) return;
+      const pages = Math.max(1, Math.ceil((report.analyzed || 0) / 50));
+      if (requestedPage >= pages) { s.reportLoading = false; return loadAiDay(day, focus, pages - 1); }
+      s.report = report;
+      s.reportPage = requestedPage;
+    } catch (error) { if (generation === state.generation && request === s.reportRequest) s.reportError = error; }
+    if (generation !== state.generation || request !== s.reportRequest) return;
     s.reportLoading = false;
-    if (generation === state.generation) { replaceDay(day, focus); loadChat(day); }
+    replaceDay(day, focus); loadChat(day);
   }
-  async function loadDay(day, focus) {
+  async function loadDay(day, focus, requested = {}) {
     const s = dayState(day.date), stage = s.stage;
     if (stage === 'ai') return loadAiDay(day);
     const view = viewState(day, stage), generation = state.generation, request = ++view.request;
     view.loading = true; view.error = null; replaceDay(day);
-    const limit = day.period ? 50 : view.expanded ? 100 : 20;
+    const expanded = requested.expanded ?? view.expanded;
+    const total = stage === 'data' ? day.total : stage === 'related' ? day.related || 0 : day.relevant || 0;
+    const limit = day.period ? 50 : expanded ? 100 : 20;
+    const page = Math.min(requested.page ?? view.page, Math.max(0, Math.ceil(total / limit) - 1));
     const params = { ...currentParams(), stage: stage === 'data' ? 'base' : stage,
-      limit, offset: day.period ? 0 : view.page * limit };
+      limit, offset: page * limit };
     if (day.period) { params.start = day.period.start; params.end = day.period.end; }
     else params.day = day.date;
     if (stage === 'relevant') params.classification = '';
@@ -634,6 +651,9 @@
       const result = await api('records', params);
       if (state.generation !== generation || view.request !== request) return;
       view.items = result.items;
+      view.page = page;
+      view.total = total;
+      view.expanded = expanded;
     } catch (error) { if (state.generation !== generation || view.request !== request) return; view.error = error; }
     view.loading = false;
     replaceDay(day, focus);
@@ -1008,6 +1028,9 @@
   pollPipelineStatus();
   window.setInterval(pollPipelineStatus, 15000);
   window.setInterval(pollRelatedConfiguration, 2500);
+  window.setInterval(() => {
+    if (state.meta?.last && state.navigationMonth !== saoPauloToday().slice(0, 7)) renderFunnelNavigation();
+  }, 60000);
 
   $('#profile-toggle')?.addEventListener('click', () => {
     if (!$('#settings-panel').hidden) return closeSettings();
@@ -1064,6 +1087,15 @@
     const target = event.target;
     state.lastFocusTarget = target.id || target.getAttribute('aria-label') || target.dataset.dayStage || target.dataset.conditionOperator || target.dataset.conditionJoin || target.dataset.conditionValue || target.tagName.toLowerCase();
   });
+  feedSection.addEventListener('toggle', (event) => {
+    const details = event.target;
+    if (!details.matches('.ai-report, .ai-settings')) return;
+    const day = details.closest('[data-day]')?.dataset.day;
+    if (!day) return;
+    const current = dayState(day);
+    if (details.matches('.ai-report')) current.reportOpen = details.open;
+    else current.settingsOpen = details.open;
+  }, true);
   feedSection.addEventListener('pointerover', (event) => {
     const target = event.target.closest('[data-day-stage], [data-detail], [data-related-contains], [data-related-excludes], [data-chat-question], [data-ai-prompt], [data-ai-threshold]');
     if (!target) return;
@@ -1114,16 +1146,22 @@
       return;
     }
     if (button.hasAttribute('data-ai-save')) return saveFunnelConfig(button);
-    if (button.dataset.page || button.hasAttribute('data-expand') || button.hasAttribute('data-retry')) {
+    if (button.dataset.page || button.dataset.aiPage || button.hasAttribute('data-expand') || button.hasAttribute('data-retry')) {
+      if (current.stage === 'ai' && button.dataset.aiPage) {
+        const report = current.report;
+        const pages = Math.max(1, Math.ceil((report?.analyzed || 0) / 50));
+        const page = Math.max(0, Math.min(pages - 1, current.reportPage + (button.dataset.aiPage === 'next' ? 1 : -1)));
+        return loadAiDay(day, `[data-ai-page="${button.dataset.aiPage}"]:not(:disabled)`, page);
+      }
       if (current.stage === 'ai') return loadAiDay(day, '[data-retry]');
       const view = viewState(day, current.stage);
       const total = current.stage === 'data' ? day.total : current.stage === 'related' ? day.related || 0 : day.relevant || 0;
-      const limit = view.expanded ? 100 : 20;
+      const limit = day.period ? 50 : view.expanded ? 100 : 20;
       const pages = Math.max(1, Math.ceil(total / limit));
-      if (button.hasAttribute('data-expand')) { view.expanded = !view.expanded; view.page = 0; return loadDay(day, '[data-expand]'); }
+      if (button.hasAttribute('data-expand')) return loadDay(day, '[data-expand]', { expanded: !view.expanded, page: 0 });
       if (button.dataset.page) {
-        view.page = Math.max(0, Math.min(pages - 1, view.page + (button.dataset.page === 'next' ? 1 : -1)));
-        return loadDay(day, `[data-page="${button.dataset.page}"]:not(:disabled)`);
+        const page = Math.max(0, Math.min(pages - 1, view.page + (button.dataset.page === 'next' ? 1 : -1)));
+        return loadDay(day, `[data-page="${button.dataset.page}"]:not(:disabled)`, { page });
       }
       return loadDay(day);
     }

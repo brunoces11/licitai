@@ -162,14 +162,22 @@ class RelatedFilterTests(unittest.TestCase):
             with connect(catalog.path) as db:
                 db.execute('''UPDATE records SET llm_status='completed',llm_classification='highlight',
                     llm_score=95,llm_summary='Análise concluída.' WHERE numero_controle=?''', ('nov-15',))
+                db.execute('''UPDATE records SET llm_status='completed',llm_classification='attention',
+                    llm_score=82,llm_summary='Revisão necessária.' WHERE numero_controle=?''', ('nov-28',))
 
             monthly = catalog.days({'start': '2026-11-01', 'end': '2026-11-30', 'stage': 'base'})
             totals = {key: sum(day[key] for day in monthly['days'])
                       for key in ('total', 'related', 'relevant', 'ai')}
-            self.assertEqual(totals, {'total': 2, 'related': 2, 'relevant': 2, 'ai': 1})
+            self.assertEqual(totals, {'total': 2, 'related': 2, 'relevant': 2, 'ai': 2})
             report = catalog.ai_report(start='2026-11-01', end='2026-11-30')
-            self.assertEqual((report['total'], report['analyzed'], report['pending']), (2, 1, 1))
-            self.assertEqual([item['id'] for item in report['items']], ['nov-15'])
+            self.assertEqual((report['total'], report['analyzed'], report['pending']), (2, 2, 0))
+            self.assertEqual([item['id'] for item in report['items']], ['nov-15', 'nov-28'])
+            first_page = catalog.ai_report(start='2026-11-01', end='2026-11-30', limit=1, offset=0)
+            second_page = catalog.ai_report(start='2026-11-01', end='2026-11-30', limit=1, offset=1)
+            self.assertEqual([item['id'] for item in first_page['items']], ['nov-15'])
+            self.assertEqual([item['id'] for item in second_page['items']], ['nov-28'])
+            with self.assertRaises(ValueError):
+                catalog.ai_report(start='2026-11-01', end='2026-11-30', limit=51)
             context = catalog.chat_context('2026-11-01', 'resuma novembro', stage='ai',
                                            period_end='2026-11-30')
             self.assertEqual({item['numero_controle'] for item in context}, {'nov-15', 'nov-28'})

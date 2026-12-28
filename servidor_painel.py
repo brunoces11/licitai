@@ -341,10 +341,10 @@ class Repository:
             return {'conditions': [], 'configured': False, 'matched': 0, 'total': 0, 'cursor': 0, 'complete': True}
         return self.catalog.related_configuration()
 
-    def ai_report(self, day=None, start=None, end=None, filters=None):
+    def ai_report(self, day=None, start=None, end=None, filters=None, limit=50, offset=0):
         if not self.catalog:
             raise RuntimeError('Catálogo local indisponível.')
-        return self.catalog.ai_report(day, start, end, filters)
+        return self.catalog.ai_report(day, start, end, filters, limit, offset)
 
     def chat_history(self, conversation_id, day):
         if not self.catalog:
@@ -470,7 +470,8 @@ class Handler(SimpleHTTPRequestHandler):
             elif url.path == '/api/ai-report':
                 result = self.repository.ai_report(
                     day=args.get('day'), start=args.get('start'), end=args.get('end'),
-                    filters={key: args.get(key, '') for key in ('query', 'uf', 'area')})
+                    filters={key: args.get(key, '') for key in ('query', 'uf', 'area')},
+                    limit=args.get('limit', 50), offset=args.get('offset', 0))
             elif url.path == '/api/ai-chat':
                 day, conversation_id = args.get('day'), args.get('conversationId', '')
                 start = end = day if day else None
