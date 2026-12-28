@@ -12,7 +12,7 @@
   const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
-  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, detailId: null, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0, navigationLoadedKey: '', navigationMonth: '' };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, detailId: null, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0, navigationLoadedKey: '', navigationDate: '' };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
@@ -264,14 +264,13 @@
     const currentMonthTotals = sum(currentMonthDays);
     let markup = `<a class="nav-sublink funnel-month-link ${state.monthView === currentMonth ? 'active' : ''}" href="#mes-${esc(currentMonth)}" data-funnel-month="${esc(currentMonth)}"><span>${esc(monthLabel(currentMonth, { month: 'long' }))}</span>${countPills(currentMonthTotals, { loading, unavailable })}</a>`;
     const currentWeek = Math.min(4, Math.ceil(Number(today.slice(8, 10)) * 4 / bounds.lastDay));
-    const weekOrder = [...Array.from({ length: currentWeek }, (_, i) => currentWeek - i), ...Array.from({ length: 4 - currentWeek }, (_, i) => currentWeek + i + 1)];
+    const weekOrder = Array.from({ length: currentWeek }, (_, i) => currentWeek - i);
     for (const week of weekOrder) {
       const firstDay = Math.floor((week - 1) * bounds.lastDay / 4) + 1;
       const lastDay = Math.floor(week * bounds.lastDay / 4);
       const weekStart = `${currentMonth}-${String(firstDay).padStart(2, '0')}`;
       const weekEnd = `${currentMonth}-${String(lastDay).padStart(2, '0')}`;
       const entries = days.filter((day) => day.date >= weekStart && day.date <= weekEnd).sort((a, b) => b.date.localeCompare(a.date));
-      if (!entries.length && !loading && !unavailable) continue;
       const totals = sum(entries), open = today >= weekStart && today <= weekEnd;
       const daily = entries.map((day) => `<a class="nav-sublink ${state.focusedDate === day.date ? 'active' : ''}" href="#dia-${esc(day.date)}" data-funnel-day="${esc(day.date)}"><span>${esc(menuDayLabel(day.date))}</span>${countPills(day, { loading, unavailable })}</a>`).join('');
       markup += `<details class="funnel-week" data-week="${week}" ${open ? 'open' : ''}><summary><span class="funnel-week-label">Semana ${week}/4</span>${countPills(totals, { loading, unavailable })}</summary><div class="funnel-period-days">${daily}</div></details>`;
@@ -289,7 +288,7 @@
     if (!target || !state.meta?.last) return;
     const request = ++state.navigationRequest;
     const today = saoPauloToday(), currentMonth = today.slice(0, 7), bounds = monthBounds(currentMonth);
-    state.navigationMonth = currentMonth;
+    state.navigationDate = today;
     const periods = [currentMonth, monthShift(currentMonth, -1), monthShift(currentMonth, -2), monthShift(currentMonth, -3)]
       .map((month) => ({ month, ...monthBounds(month), end: periodEndForMonth(month, today) }));
     const filter = state.filter || {};
@@ -1029,7 +1028,7 @@
   window.setInterval(pollPipelineStatus, 15000);
   window.setInterval(pollRelatedConfiguration, 2500);
   window.setInterval(() => {
-    if (state.meta?.last && state.navigationMonth !== saoPauloToday().slice(0, 7)) renderFunnelNavigation();
+    if (state.meta?.last && state.navigationDate !== saoPauloToday()) renderFunnelNavigation();
   }, 60000);
 
   $('#profile-toggle')?.addEventListener('click', () => {
