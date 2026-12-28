@@ -81,6 +81,7 @@ h1,h2,p { margin:0; }
 .funnel-empty-day { opacity:.75; pointer-events:none; }
 .funnel-nav-error { padding:6px 8px; color:var(--muted); font-size:calc(10px + 1pt); }
 .funnel-month-link { min-height:34px; }
+#funnel-period-nav .funnel-month-link > span:first-child { color:var(--accent); font-weight:700; }
 .funnel-period-nav .nav-sublink.active { outline:1px solid color-mix(in srgb,var(--accent) 25%,transparent); }
 .nav-link { min-height:40px; display:flex; gap:11px; align-items:center; padding:0 11px; border:1px solid transparent; border-radius:7px; text-decoration:none; color:var(--muted); font-size:calc(13px + 1pt); }
 .nav-link:hover,.nav-sublink:hover { background:color-mix(in srgb,var(--accent) 6%,transparent); }
