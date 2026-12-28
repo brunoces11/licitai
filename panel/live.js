@@ -260,7 +260,9 @@
     const sum = (entries) => entries.reduce((total, day) => ({
       related: total.related + (day.related || 0), relevant: total.relevant + (day.relevant || 0), ai: total.ai + (day.ai || 0),
     }), { related: 0, relevant: 0, ai: 0 });
-    let markup = `<p class="funnel-period-title">${esc(monthLabel(currentMonth))}</p>`;
+    const currentMonthDays = days.filter((day) => day.date >= bounds.start && day.date <= periodEndForMonth(currentMonth, today));
+    const currentMonthTotals = sum(currentMonthDays);
+    let markup = `<a class="nav-sublink funnel-month-link ${state.monthView === currentMonth ? 'active' : ''}" href="#mes-${esc(currentMonth)}" data-funnel-month="${esc(currentMonth)}"><span>${esc(monthLabel(currentMonth, { month: 'long' }))}</span>${countPills(currentMonthTotals, { loading, unavailable })}</a>`;
     const currentWeek = Math.min(4, Math.ceil(Number(today.slice(8, 10)) * 4 / bounds.lastDay));
     const weekOrder = [...Array.from({ length: currentWeek }, (_, i) => currentWeek - i), ...Array.from({ length: 4 - currentWeek }, (_, i) => currentWeek + i + 1)];
     for (const week of weekOrder) {
