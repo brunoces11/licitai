@@ -12,11 +12,21 @@
   const labels = { potential: 'Sinal direto', insufficient: 'Atenção · revisar contexto', pending: 'Sem sinal textual' };
   const routes = { radar: '#radar', opportunities: '#oportunidades', highlights: '#destaques', alerts: '#alertas' };
   const routeTitles = { radar: 'Radar diário', opportunities: 'Funil', highlights: 'Destaques', alerts: 'Funil' };
-  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0, navigationLoadedKey: '' };
+  const state = { meta: null, filter: null, route: 'radar', stage: 'base', days: [], shown: 0, dayStates: new Map(), generation: 0, busy: false, observer: null, opener: null, detailRequest: 0, detailId: null, config: null, relatedConfig: null, relatedDraft: null, lastFocusTarget: null, lastPointerTarget: null, renderTarget: null, monthView: null, focusedDate: null, navigationRequest: 0, navigationLoadedKey: '' };
   const feedSection = $('#opportunities-view') || $('#oportunidades');
   const radarSections = [$('.intro'), $('.overview'), $('.chart-card')];
   const APPEARANCE_KEY = 'radar-opportunity-appearance-v1';
   const SEARCH_STATE_KEY = 'radar-opportunity-search-v1';
+  const DATA_CACHE_DB = 'radar-opportunity-cache-v1';
+  const DATA_CACHE_STORE = 'responses';
+  const DATA_CACHE_MAX_AGE = 30_000;
+  const DATA_CACHE_MAX_ENTRIES = 240;
+  const DATA_CACHEABLE = new Set(['bootstrap', 'days', 'records', 'record', 'funnel-config', 'ai-report', 'ai-chat']);
+  const responseCache = new Map();
+  const responseRefreshes = new Map();
+  let responseDbPromise;
+  let responseCacheGeneration = 0;
+  let cacheRefreshTimer;
   let appearance = { theme: 'dark', palette: 'ingroupe' };
 
   function persistSearchState() {
@@ -28,12 +38,181 @@
     } catch { /* A busca continua disponível durante esta sessão. */ }
   }
 
-  async function api(path, params = {}) {
-    const response = await fetch(`/api/${path}?${new URLSearchParams(params)}`, { cache: 'no-store' });
+  function apiUrl(path, params) {
+    const query = new URLSearchParams();
+    Object.keys(params).sort().forEach((key) => query.set(key, params[key]));
+    return `/api/${path}?${query}`;
+  }
+  function responseCacheKey(path, params) {
+    return `${path}:${apiUrl(path, params)}`;
+  }
+  function responseDb() {
+    if (!('indexedDB' in window)) return Promise.resolve(null);
+    if (!responseDbPromise) responseDbPromise = new Promise((resolve) => {
+      const request = indexedDB.open(DATA_CACHE_DB, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(DATA_CACHE_STORE)) {
+          const store = db.createObjectStore(DATA_CACHE_STORE, { keyPath: 'key' });
+          store.createIndex('savedAt', 'savedAt');
+        }
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+      request.onblocked = () => resolve(null);
+    }).catch(() => null);
+    return responseDbPromise;
+  }
+  async function readCachedResponse(key) {
+    if (responseCache.has(key)) return responseCache.get(key);
+    const db = await responseDb();
+    if (!db) return null;
+    try {
+      return await new Promise((resolve) => {
+        const transaction = db.transaction(DATA_CACHE_STORE, 'readonly');
+        const request = transaction.objectStore(DATA_CACHE_STORE).get(key);
+        request.onsuccess = () => {
+          const value = request.result || null;
+          if (value && Date.now() - value.savedAt > 14 * 24 * 60 * 60 * 1000) {
+            resolve(null);
+            return;
+          }
+          if (value) responseCache.set(key, value);
+          resolve(value);
+        };
+        request.onerror = () => resolve(null);
+      });
+    } catch { return null; }
+  }
+  async function saveCachedResponse(key, value) {
+    const entry = { key, value, savedAt: Date.now() };
+    responseCache.set(key, entry);
+    const memoryEntries = [...responseCache.values()].sort((a, b) => b.savedAt - a.savedAt);
+    memoryEntries.slice(DATA_CACHE_MAX_ENTRIES).forEach((item) => responseCache.delete(item.key));
+    const db = await responseDb();
+    if (!db) return;
+    try {
+      await new Promise((resolve) => {
+        const transaction = db.transaction(DATA_CACHE_STORE, 'readwrite');
+        transaction.objectStore(DATA_CACHE_STORE).put(entry);
+        transaction.oncomplete = resolve;
+        transaction.onerror = resolve;
+        transaction.onabort = resolve;
+      });
+      await pruneCachedResponses(db);
+    } catch { /* O cache é uma aceleração; falhas de armazenamento não bloqueiam a consulta. */ }
+  }
+  async function pruneCachedResponses(db) {
+    try {
+      await new Promise((resolve) => {
+        const transaction = db.transaction(DATA_CACHE_STORE, 'readwrite');
+        const store = transaction.objectStore(DATA_CACHE_STORE);
+        const request = store.getAll();
+        request.onsuccess = () => {
+          const entries = request.result.sort((a, b) => b.savedAt - a.savedAt);
+          const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+          entries.forEach((entry, index) => {
+            if (entry.savedAt < cutoff || index >= DATA_CACHE_MAX_ENTRIES) {
+              store.delete(entry.key);
+              responseCache.delete(entry.key);
+            }
+          });
+        };
+        transaction.oncomplete = resolve;
+        transaction.onerror = resolve;
+        transaction.onabort = resolve;
+      });
+    } catch { /* O limite em memória continua ativo se o navegador recusar a limpeza. */ }
+  }
+  async function clearResponseCache() {
+    responseCacheGeneration++;
+    responseCache.clear();
+    const db = await responseDb();
+    if (!db) return;
+    try {
+      await new Promise((resolve) => {
+        const transaction = db.transaction(DATA_CACHE_STORE, 'readwrite');
+        transaction.objectStore(DATA_CACHE_STORE).clear();
+        transaction.oncomplete = resolve;
+        transaction.onerror = resolve;
+        transaction.onabort = resolve;
+      });
+    } catch { /* A geração em memória já invalidou a sessão atual. */ }
+  }
+  async function fetchApiValue(path, params) {
+    const response = await fetch(apiUrl(path, params), { cache: 'no-store' });
     let value;
     try { value = await response.json(); }
     catch { throw new Error('O painel precisa ser aberto pelo servidor de dados.'); }
     if (!response.ok) throw new Error(value.error || 'Falha na consulta.');
+    return value;
+  }
+  function cachedValueChanged(path, previous, next) {
+    if (path !== 'bootstrap') return JSON.stringify(previous) !== JSON.stringify(next);
+    const stable = (value) => {
+      const copy = { ...value };
+      if (copy.pipeline) {
+        copy.pipeline = { ...copy.pipeline };
+        for (const key of ['state', 'message', 'updated_at', 'last_error', 'retry_in_seconds', 'worker_alive']) delete copy.pipeline[key];
+      }
+      return JSON.stringify(copy);
+    };
+    return stable(previous) !== stable(next);
+  }
+  function cachedResponseInvalidatesOthers(path, previous, next) {
+    if (path !== 'bootstrap') return true;
+    return previous.pipeline?.search_revision !== next.pipeline?.search_revision
+      || previous.pipeline?.imported !== next.pipeline?.imported;
+  }
+  async function refreshCachedResponse(key, path, params, previous) {
+    if (responseRefreshes.has(key)) return responseRefreshes.get(key);
+    const generation = responseCacheGeneration;
+    const task = fetchApiValue(path, params).then(async (value) => {
+      if (generation !== responseCacheGeneration) return value;
+      const changed = cachedValueChanged(path, previous.value, value);
+      if (changed) {
+        if (cachedResponseInvalidatesOthers(path, previous.value, value)) {
+          responseCacheGeneration++;
+          responseCache.clear();
+          const db = await responseDb();
+          if (db) {
+            try {
+              await new Promise((resolve) => {
+                const transaction = db.transaction(DATA_CACHE_STORE, 'readwrite');
+                const store = transaction.objectStore(DATA_CACHE_STORE);
+                const request = store.getAllKeys();
+                request.onsuccess = () => request.result.forEach((storedKey) => {
+                  if (storedKey !== key) store.delete(storedKey);
+                });
+                transaction.oncomplete = resolve;
+                transaction.onerror = resolve;
+                transaction.onabort = resolve;
+              });
+            } catch { /* O resultado novo continua visível mesmo sem limpeza persistente. */ }
+          }
+        }
+        await saveCachedResponse(key, value);
+        document.dispatchEvent(new Event('radar-data-cache-updated'));
+      } else await saveCachedResponse(key, value);
+      return value;
+    }).catch(() => null).finally(() => responseRefreshes.delete(key));
+    responseRefreshes.set(key, task);
+    return task;
+  }
+  async function api(path, params = {}, options = {}) {
+    const cacheable = DATA_CACHEABLE.has(path) && (path !== 'ai-chat' || Boolean(params.conversationId));
+    if (!cacheable) return fetchApiValue(path, params);
+    const key = responseCacheKey(path, params);
+    const cached = await readCachedResponse(key);
+    if (cached) {
+      if (options.refresh || Date.now() - cached.savedAt > DATA_CACHE_MAX_AGE) {
+        refreshCachedResponse(key, path, params, cached);
+      }
+      return cached.value;
+    }
+    const generation = responseCacheGeneration;
+    const value = await fetchApiValue(path, params);
+    if (generation === responseCacheGeneration) await saveCachedResponse(key, value);
     return value;
   }
   const errorText = (error) => esc(error.message || 'Falha na consulta. Tente novamente.');
@@ -257,11 +436,13 @@
         const changed = status.imported !== previous || status.search_revision !== previousRevision;
         if (changed && Date.now() - pipelineRefreshAt > 15000) {
           pipelineRefreshAt = Date.now();
+          await clearResponseCache();
           const meta = await api('bootstrap');
           renderMetadata(meta);
           if (meta.last) renderCandidateCount(meta);
           renderFunnelNavigation();
-          if (state.route === 'opportunities' && state.filter) state.monthView ? renderMonth(state.monthView) : renderFeed();
+          if (state.route === 'opportunities' && state.filter) state.monthView ? renderMonth(state.monthView, { preserveState: true }) : renderFeed({ preserveState: true });
+          if (state.detailId && $('#details').open) showDetails(state.detailId, false, state.opener);
         }
       }
     } catch { /* O endpoint do pipeline pode ainda estar iniciando. */ }
@@ -490,6 +671,7 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Não foi possível aplicar o filtro.');
+      await clearResponseCache();
       state.relatedConfig = result;
       state.relatedDraft = result.conditions || [];
       if (status) status.textContent = result.complete
@@ -547,6 +729,7 @@
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'A conversa não pôde ser processada.');
+      await clearResponseCache();
       dayStateValue.chatId = result.conversationId;
       try { localStorage.setItem(`pncp-ai-chat-${day.period ? day.period.month : day.date}`, result.conversationId); } catch { /* A conversa continua salva no servidor. */ }
       dayStateValue.messages = [...dayStateValue.messages, { role: 'assistant', content: result.answer }];
@@ -565,6 +748,7 @@
         body: JSON.stringify({ prompt, threshold }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Não foi possível salvar a configuração.');
+      await clearResponseCache();
       state.config = result;
       if (status) status.textContent = result.aiEnabled ? 'Salvo; os registros elegíveis entram na fila.' : 'Salvo. Nenhuma chamada de IA foi feita.';
     } catch (error) { if (status) status.textContent = error.message; }
@@ -597,8 +781,9 @@
       observeEnd();
     }
   }
-  async function renderFeed() {
+  async function renderFeed({ preserveState = false } = {}) {
     if (!state.filter) return;
+    const previousShown = preserveState ? state.shown : 0;
     const generation = ++state.generation;
     state.stage = 'base';
     state.observer?.disconnect(); state.busy = false; state.renderTarget = null;
@@ -607,14 +792,20 @@
     try {
       const result = await api('days', filter);
       if (generation !== state.generation) return;
-      state.days = result.days; state.dayStates.clear(); state.shown = 0; state.busy = false;
+      state.days = result.days;
+      if (preserveState) {
+        const visibleDates = new Set(state.days.map((day) => day.date));
+        for (const date of state.dayStates.keys()) if (!visibleDates.has(date)) state.dayStates.delete(date);
+      } else state.dayStates.clear();
+      state.shown = 0; state.busy = false;
       if (!result.total) {
         $('#feed').innerHTML = '<p class="empty-state">Nenhuma publicação encontrada neste período e filtro.</p>';
         $('#load-more').hidden = true; $('#feed-end-text').hidden = true;
         return;
       }
       state.renderTarget = document.createElement('div');
-      await appendDays();
+      const targetShown = Math.min(state.days.length, Math.max(3, previousShown));
+      while (state.shown < targetShown) await appendDays();
       if (generation !== state.generation) return;
       $('#feed').innerHTML = state.renderTarget.innerHTML;
       state.renderTarget = null;
@@ -633,7 +824,7 @@
       }
     }
   }
-  async function renderMonth(month) {
+  async function renderMonth(month, { preserveState = false } = {}) {
     if (!state.filter) return;
     const generation = ++state.generation;
     state.stage = 'base'; state.observer?.disconnect(); state.busy = false; state.renderTarget = null;
@@ -649,7 +840,9 @@
         ai: total.ai + (day.ai || 0),
       }), { total: 0, related: 0, relevant: 0, attention: 0, ai: 0 });
       const virtualDay = { date: bounds.start, ...summary, period: { type: 'month', month, start: bounds.start, end } };
-      state.days = [virtualDay]; state.dayStates.clear(); state.shown = 1; state.busy = false;
+      state.days = [virtualDay];
+      if (!preserveState) state.dayStates.clear();
+      state.shown = 1; state.busy = false;
       state.renderTarget = document.createElement('div');
       state.renderTarget.innerHTML = dayHtml(virtualDay);
       if (!$('#feed').querySelector('[data-day]')) $('#feed').innerHTML = state.renderTarget.innerHTML;
@@ -702,6 +895,7 @@
   }
   async function showDetails(id, sourceFocus, opener) {
     const request = ++state.detailRequest;
+    state.detailId = id;
     state.opener = opener;
     $('#details-title').textContent = 'Carregando publicação…';
     $('#dialog-content').innerHTML = '<p role="status">Consultando o registro…</p>';
@@ -751,11 +945,24 @@
       heading.tabIndex = -1; heading.focus({ preventScroll: true }); window.scrollTo({ top: 0, behavior: 'instant' });
     }
   }
+  document.addEventListener('radar-data-cache-updated', () => {
+    window.clearTimeout(cacheRefreshTimer);
+    cacheRefreshTimer = window.setTimeout(async () => {
+      try {
+        const meta = await api('bootstrap');
+        renderMetadata(meta);
+        if (meta.last) renderCandidateCount(meta);
+        renderFunnelNavigation();
+        if (state.route === 'opportunities' && state.filter) state.monthView ? renderMonth(state.monthView, { preserveState: true }) : renderFeed({ preserveState: true });
+        if (state.detailId && $('#details').open) showDetails(state.detailId, false, state.opener);
+      } catch { /* A tela mantém o último estado válido até a próxima consulta. */ }
+    }, 80);
+  });
   async function start() {
     if (state.bootstrapping) return;
     state.bootstrapping = true;
     try {
-      const meta = await api('bootstrap');
+      const meta = await api('bootstrap', {}, { refresh: true });
       renderMetadata(meta);
       try {
         const saved = JSON.parse(localStorage.getItem(SEARCH_STATE_KEY));
@@ -921,7 +1128,7 @@
   });
 
   $('#dialog-close').addEventListener('click', () => $('#details').close());
-  $('#details').addEventListener('close', () => { state.detailRequest++; if (state.opener?.isConnected) state.opener.focus(); });
+  $('#details').addEventListener('close', () => { state.detailRequest++; state.detailId = null; if (state.opener?.isConnected) state.opener.focus(); });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || $('#details').open) return;
     if (!$('#filter-panel').hidden) closeFilter();
